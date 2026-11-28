@@ -3574,7 +3574,10 @@ class DNGForge(QMainWindow):
         # a file's own entry before reloading it — see that method — so an explicit revert
         # can't be silently undone by this cache handing the discarded state right back.
         self._session_edit_cache = {}
-        self._last_folder = None  # last Open Folder… choice, for open_batch_converter()
+        # Folder handed to the batch converter. A file manager launches DNGForge with its current
+        # folder as working directory, so that is the starting value; opening a photo or a
+        # folder moves it.
+        self._work_folder = os.getcwd()
         # Filmstrip status badges (FilmstripWidget.set_status()) — whether each photo in the
         # current gallery already carries saved -XMP-crs:* edit tags on disk, keyed by path.
         # Populated by the folder-wide scan (ThumbnailScanThread.saved_status_ready) and kept
@@ -3650,6 +3653,11 @@ class DNGForge(QMainWindow):
 
         self._build_ui()
         self._build_menu()
+
+        # An argument says more than the working directory, even a file refused below (a NEF).
+        if len(sys.argv) > 1 and os.path.exists(sys.argv[1]):
+            given = os.path.abspath(sys.argv[1])
+            self._work_folder = given if os.path.isdir(given) else os.path.dirname(given)
 
         if not self._dngconv_path:
             self._show_dngconv_missing_error()
@@ -5243,10 +5251,7 @@ class DNGForge(QMainWindow):
         if not os.path.isfile(script):
             QMessageBox.warning(self, "Batch RAW Converter", f"File not found:\n{script}")
             return
-        if self.raw_path:
-            folder = os.path.dirname(os.path.abspath(self.raw_path))
-        else:
-            folder = self._last_folder or os.path.expanduser("~")
+        folder = self._work_folder
         try:
             subprocess.Popen([sys.executable, script], cwd=folder)
         except OSError as e:
@@ -5270,7 +5275,7 @@ class DNGForge(QMainWindow):
         # CLAUDE.md). Normalizing here, once, means every path derived from `folder` (self.paths,
         # every dict this app keys by path) is a clean, consistent Windows path from the start.
         folder = os.path.normpath(folder)
-        self._last_folder = folder
+        self._work_folder = folder
         try:
             names = os.listdir(folder)
         except OSError as e:
@@ -5381,6 +5386,8 @@ class DNGForge(QMainWindow):
                 "Camera raw files can be converted to DNG with Batch RAW Converter."
             )
             return
+
+        self._work_folder = os.path.dirname(os.path.abspath(path))
 
         # Session edit cache (user-requested, "quando lavoro con una cartella di file... così
         # quando passo da una foto all'altra senza aver salvato non perdo gli aggiustamenti

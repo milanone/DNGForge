@@ -70,9 +70,11 @@ inventing new wording from scratch.
 process on purpose: the converter is a Tk program with its own event loop, and closing DNGForge
 must not cut a running batch short. The folder is handed over as the working directory, which is
 what the converter already uses as its initial source folder, so the converter needed no change.
-`folder` is the open photo's, else `self._last_folder` (set by `open_folder()`), else the home
-directory. Tried with real clicks (button and menu) with a photo open; the no-photo fallbacks have
-not been tried. The main window itself opens DNG files only.
+`folder` is `self._work_folder`: at startup the working directory (the user launches DNGForge from
+an XYplorer button, in the current folder), overridden by a file or folder argument; then moved by
+`open_folder()` and `load_dng()`. It must not be derived from the open photo: after Open Folder on a
+folder of NEFs only, the previous photo is still open. Tried with real clicks with a photo open, and
+with DNGForge started in a folder holding only a NEF. The main window itself opens DNG files only.
 
 **Non-DNG files are refused in `load_dng()`** (extension check, case-insensitive), the one point
 every way of opening goes through. Without it a NEF passed as argument, or picked through the former

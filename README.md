@@ -80,8 +80,9 @@ A separate, standalone GUI for batch-converting a folder of NEF/DNG files — th
 typically comes *before* editing in DNGForge itself (e.g. converting a card full of NEFs to DNG,
 or producing delivery JPEGs from already-edited DNGs). It opens in its own window, either from
 DNGForge (**Batch RAW Converter…**, the button above the control panel or the File menu entry) or
-on its own. Started from DNGForge, its source folder is that of the open photo, otherwise the last
-folder opened; **Cerca raw** lists the files there. The converter's own interface is in Italian.
+on its own. Started from DNGForge, its source folder is the one DNGForge is working in: the folder
+of the last photo or folder opened, or, before that, the one DNGForge was launched from (the working
+directory, e.g. a file manager's current folder). **Cerca raw** lists the files there. The converter's own interface is in Italian.
 DNG output goes into a subfolder, to be opened separately with **Open Folder…**.
 
 Output options:
