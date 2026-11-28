@@ -4,6 +4,7 @@ import math
 import time
 import copy
 import json
+import pickle
 import shutil
 import subprocess
 import tempfile
@@ -3015,7 +3016,7 @@ class PreviewCache:
     """Last rendered preview of the most recently viewed photos, so that going back and forth
     in the filmstrip does not run Adobe DNG Converter again. Per photo: the working copy's
     temp directory, the preview JPEG as Adobe wrote it, its histogram, and the edit state it
-    was rendered for. Lives as long as the session.
+    was rendered for. Kept for the next session only on request (see SessionStore).
 
     The file stamp only catches changes made elsewhere: save_to_dng() restores the shooting
     date as modification time, so after a save the caller calls restamp() explicitly.
@@ -3023,8 +3024,14 @@ class PreviewCache:
 
     MAX_PHOTOS = 50
 
-    def __init__(self):
-        self._entries = OrderedDict()
+    def __init__(self, entries=None):
+        self._entries = OrderedDict(entries or {})
+
+    def entries(self):
+        return OrderedDict(self._entries)
+
+    def __len__(self):
+        return len(self._entries)
 
     def get(self, path):
         entry = self._entries.get(path)
@@ -3058,6 +3065,79 @@ class PreviewCache:
 
     def work_dirs(self):
         return [entry["work_dir"] for entry in self._entries.values()]
+
+
+# Work carried over between sessions, in the user's local application data: never next to the
+# photos. Unsaved edits there are provisional; only Save writes them into the DNG.
+SESSION_DIR = os.path.join(
+    os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "DNGForge", "session")
+
+
+class SessionStore:
+    """Unsaved edits and cached previews on disk. Two files, so that forgetting one edit after
+    a Save does not rewrite the previews. Pickle, to get back exactly the types the edit state
+    comparison uses; the files are only ever written by this program.
+    """
+
+    def __init__(self, directory):
+        self.directory = directory
+        self._edits = os.path.join(directory, "edits.pkl")
+        self._previews = os.path.join(directory, "previews.pkl")
+        self._work = os.path.join(directory, "work")
+
+    @staticmethod
+    def _read(path):
+        try:
+            with open(path, "rb") as f:
+                return pickle.load(f)
+        except Exception:  # missing or damaged: start empty rather than not start at all
+            return {}
+
+    def _write(self, path, data):
+        os.makedirs(self.directory, exist_ok=True)
+        with open(path + ".tmp", "wb") as f:
+            pickle.dump(data, f)
+        os.replace(path + ".tmp", path)
+
+    def load_edits(self):
+        return dict(self._read(self._edits))
+
+    def update_edits(self, updates):
+        """{path: state, or None to forget it}. Other paths stay as they are on disk, so a
+        second window closed earlier does not lose its work."""
+        edits = self.load_edits()
+        for path, state in updates.items():
+            if state is None:
+                edits.pop(path, None)
+            else:
+                edits[path] = state
+        self._write(self._edits, edits)
+
+    def load_previews(self):
+        return self._read(self._previews)
+
+    def save_previews(self, entries):
+        """Copies each working copy out of the temp directory and records the entries."""
+        kept = OrderedDict()
+        for path, entry in entries.items():
+            source = entry["work_dir"]
+            target = os.path.join(self._work, os.path.basename(source))
+            if os.path.normcase(source) != os.path.normcase(target):
+                try:
+                    os.makedirs(target, exist_ok=True)
+                    shutil.copyfile(os.path.join(source, "work.dng"), os.path.join(target, "work.dng"))
+                except OSError:
+                    continue  # that photo is simply rendered again next time
+            kept[path] = dict(entry, work_dir=target)
+        self._write(self._previews, kept)
+        used = {os.path.basename(entry["work_dir"]) for entry in kept.values()}
+        if os.path.isdir(self._work):
+            for name in os.listdir(self._work):
+                if name not in used:
+                    shutil.rmtree(os.path.join(self._work, name), ignore_errors=True)
+
+    def clear(self):
+        shutil.rmtree(self.directory, ignore_errors=True)
 
 
 class DngConverterWorkCopyThread(QThread):
@@ -3662,7 +3742,8 @@ class DNGForge(QMainWindow):
         self._old_work_dirs = []  # work-copy temp dirs from previous files, swept up on close
         # (not deleted immediately on file switch — a background thread may still be
         # using one; safe to just let them accumulate for one session and clean up on exit)
-        self._preview_cache = PreviewCache()
+        self._preview_cache = PreviewCache(SessionStore(SESSION_DIR).load_previews())
+        self._touched_paths = set()  # photos whose unsaved edit this window has the say on
         self._work_stamp = None          # _file_stamp() of the open file, for the cache
         self._dngconv_thread_state = None  # edit state the render in flight was started for
 
@@ -3679,15 +3760,13 @@ class DNGForge(QMainWindow):
         # Session edit cache (load_dng()) — path -> _capture_edit_state() snapshot, for
         # whichever file was open right before switching to a different one, so working
         # through a folder of files in the gallery filmstrip without saving each one doesn't
-        # lose adjustments the moment another photo is opened. Deliberately in-memory only,
-        # not written to disk — the same "usa e getta", session-only convention already used
-        # for the gallery filmstrip and Copy/Paste Settings (self._settings_clipboard): this
-        # is about not losing work while clicking between photos in one running session, not
-        # about surviving an app crash or restart (which would need loading it back on next
-        # launch too, a materially bigger feature nobody asked for). revert_to_saved() clears
-        # a file's own entry before reloading it — see that method — so an explicit revert
-        # can't be silently undone by this cache handing the discarded state right back.
-        self._session_edit_cache = {}
+        # lose adjustments the moment another photo is opened. On request at exit it is kept
+        # for the next session (SessionStore), since a series is often processed over several;
+        # it is written only then, so a crash loses what was done since the start. Save,
+        # revert, discard and delete go through _forget_unsaved(), which clears the disk copy
+        # too — otherwise a discarded state would come back.
+        self._session_store = SessionStore(SESSION_DIR)
+        self._session_edit_cache = self._session_store.load_edits()
         # Folder handed to the batch converter. A file manager launches DNGForge with its current
         # folder as working directory, so that is the starting value; opening a photo or a
         # folder moves it.
@@ -5518,16 +5597,17 @@ class DNGForge(QMainWindow):
             )
             return
 
-        self._work_folder = os.path.dirname(os.path.abspath(path))
+        path = os.path.abspath(path)  # one spelling per file for the caches kept across sessions
+        self._work_folder = os.path.dirname(path)
+        self._touched_paths.add(path)
 
         # Session edit cache (user-requested, "quando lavoro con una cartella di file... così
         # quando passo da una foto all'altra senza aver salvato non perdo gli aggiustamenti
         # fatti") — stash whatever's currently on screen for the file we're switching *away*
         # from, keyed by its own path, before it gets torn down below. In-memory and
         # session-only, the same "usa e getta" convention already used for the gallery
-        # filmstrip/Copy-Paste Settings — see self._session_edit_cache's own __init__ comment
-        # for why a persistent on-disk store wasn't built (nothing here needs to survive a
-        # crash or an app restart, only switching between photos within one running session).
+        # filmstrip/Copy-Paste Settings. See self._session_edit_cache's own __init__ comment
+        # for what is carried over to the next session.
         # Skipped on a same-path reload (revert_to_saved() calling load_dng(self.raw_path)
         # again) — revert_to_saved() itself clears that path's entry instead, since re-caching
         # the about-to-be-discarded state here would just silently undo the revert.
@@ -5598,7 +5678,9 @@ class DNGForge(QMainWindow):
         self._saved_edit_state = self._capture_edit_state()
         restored_from_session = path in self._session_edit_cache
         if restored_from_session:
-            self._apply_edit_state(self._session_edit_cache[path])  # overrides the
+            # Merged over the current state: an edit stored by an older version may lack
+            # controls added since.
+            self._apply_edit_state({**self._saved_edit_state, **self._session_edit_cache[path]})  # overrides the
             # just-restored (saved-on-disk-or-default) state with whatever was on screen
             # for this same file earlier in this session — see load_dng()'s own top-of-
             # function comment for why this exists and revert_to_saved() for the one path
@@ -5620,7 +5702,7 @@ class DNGForge(QMainWindow):
             restored_bits.append("crop")
         edit_state = f" — {' and '.join(restored_bits)} restored" if restored_bits else ""
         if restored_from_session:
-            edit_state += " — unsaved changes from this session restored"
+            edit_state += " — unsaved changes restored"
         self.statusBar().showMessage(
             f"{os.path.basename(path)} — {self.raw.sizes.width}x{self.raw.sizes.height} "
             f"(loaded in {time.time() - t0:.2f}s, {colorimetry}){edit_state}"
@@ -6224,6 +6306,17 @@ class DNGForge(QMainWindow):
         else:
             self.image_label.stop_spinner()
 
+    def _render_key(self):
+        """What the rendered pixels depend on. Two things in the edit state do not, and both
+        change on reading a saved file back, which would defeat the preview cache: the crop
+        aspect preset (only the rectangle counts) and the tone mode beyond being Auto or not.
+        """
+        state = self._capture_edit_state()
+        state["tone_mode"] = state["tone_mode"] == "Auto"
+        if state["crop"] is not None:
+            state["crop"].pop("aspect", None)  # a copy: _capture_edit_state() deep-copies it
+        return state, self._crop_editing
+
     def _schedule_dngconv_render(self):
         """Kicks off (or queues) a background Adobe re-render if the edit state has
         actually changed since the last one — called from every _render_preview(), but
@@ -6239,7 +6332,7 @@ class DNGForge(QMainWindow):
         """
         if not self._dngconv_path or not self._work_dng_path or self.raw is None:
             return
-        state = (self._capture_edit_state(), self._crop_editing)
+        state = self._render_key()
         if state == self._last_dngconv_state:
             return
         self._last_dngconv_state = state
@@ -6263,7 +6356,7 @@ class DNGForge(QMainWindow):
         self._dngconv_pending = False
         self._dngconv_generation += 1
         generation = self._dngconv_generation
-        self._dngconv_thread_state = (self._capture_edit_state(), self._crop_editing)
+        self._dngconv_thread_state = self._render_key()
 
         # Local adjustments (radial/graduated/spot) aren't rendered by Adobe DNG Converter
         # at all (see LocalAdjustmentRenderThread's own docstring) — when any are active,
@@ -6966,7 +7059,7 @@ class DNGForge(QMainWindow):
             # deliberate revert; without this, load_dng() would restore the very state the
             # user just asked to discard right back (see _session_edit_cache's own __init__
             # comment).
-            self._session_edit_cache.pop(self.raw_path, None)
+            self._forget_unsaved(self.raw_path)
             self.load_dng(self.raw_path)
 
     def close_photo(self):
@@ -7020,7 +7113,7 @@ class DNGForge(QMainWindow):
         # same path is ever reloaded again this session (see _session_edit_cache's own
         # __init__ comment). A harmless no-op if nothing was cached.
         closed_path = self.raw_path
-        self._session_edit_cache.pop(self.raw_path, None)
+        self._forget_unsaved(self.raw_path)
 
         # Same generation-bump-and-queue-for-later-cleanup _reset_dngconv_pipeline() does when
         # switching to a *new* file (see that method) — just with no replacement file to build
@@ -7111,7 +7204,7 @@ class DNGForge(QMainWindow):
         except Exception as e:
             QMessageBox.critical(self, "Delete Failed", str(e))
             return
-        self._session_edit_cache.pop(path, None)
+        self._forget_unsaved(path)
         self._preview_cache.drop(path)
         self._folder_saved_edit_status.pop(path, None)
         self.filmstrip.remove_photo(path)
@@ -7615,7 +7708,7 @@ class DNGForge(QMainWindow):
             # resurrect stale edits if this same file is ever reloaded again this session
             # (revert_to_saved() already handles its own case; this covers every other path
             # that can trigger a save, since they all funnel through this one function).
-            self._session_edit_cache.pop(self.raw_path, None)
+            self._forget_unsaved(self.raw_path)
             # The file now genuinely carries saved -XMP-crs:* tags (WhiteBalance is written
             # unconditionally by every save) — update the filmstrip's own record directly
             # rather than waiting for a future folder rescan to notice.
@@ -7974,58 +8067,99 @@ class DNGForge(QMainWindow):
         super().resizeEvent(event)
         self._update_image_label()
 
+    def _forget_unsaved(self, path):
+        self._session_edit_cache.pop(path, None)
+        self._touched_paths.add(path)
+        try:
+            self._session_store.update_edits({path: None})
+        except OSError as e:
+            self.statusBar().showMessage(f"Session cache not updated: {e}", 6000)
+
+    def _collect_current_edit(self):
+        """Puts the open photo's unsaved state (or its absence) in the session cache."""
+        if self.raw is None or self._saved_edit_state is None:
+            return
+        state = self._capture_edit_state()
+        if state != self._saved_edit_state:
+            self._session_edit_cache[self.raw_path] = state
+        else:
+            self._session_edit_cache.pop(self.raw_path, None)
+
+    def _keep_session(self) -> bool:
+        try:
+            self._session_store.update_edits(
+                {p: self._session_edit_cache.get(p) for p in self._touched_paths})
+            self._session_store.save_previews(self._preview_cache.entries())
+        except OSError as e:
+            QMessageBox.critical(self, "Session Cache Not Saved", str(e))
+            return False
+        return True
+
+    def _confirm_exit(self) -> bool:
+        """Always asks (an editor that closes without a word reads as unfinished). With
+        something cached or unsaved, the question is whether to keep it for the next session;
+        clearing unsaved edits needs a second confirmation.
+        """
+        self._collect_current_edit()
+        unsaved = len(self._session_edit_cache)
+        if not unsaved and not len(self._preview_cache):
+            return QMessageBox.question(
+                self, "Exit DNGForge", "Exit DNGForge?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+            ) == QMessageBox.Yes
+
+        box = QMessageBox(QMessageBox.Question, "Exit DNGForge",
+                          "Keep the cache for the next session?", parent=self)
+        details = f"Cached previews: {len(self._preview_cache)}."
+        if unsaved:
+            details += f"\nPhotos with changes not saved into the DNG: {unsaved}."
+        box.setInformativeText(details)
+        keep = box.addButton("Keep", QMessageBox.AcceptRole)
+        clear = box.addButton("Clear", QMessageBox.DestructiveRole)
+        box.addButton(QMessageBox.Cancel)
+        box.setDefaultButton(keep)
+        box.exec()
+        if box.clickedButton() is keep:
+            return self._keep_session()
+        if box.clickedButton() is not clear:
+            return False
+        if unsaved and QMessageBox.warning(
+                self, "Clear Cache",
+                f"The unsaved changes of {unsaved} photo(s) will be lost.\n\nClear anyway?",
+                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return False
+        self._session_store.clear()
+        return True
+
     def closeEvent(self, event):
         """Classic close-confirmation, always shown — every other editor's standard behavior,
         previously missing here entirely (closing always just discarded any in-progress edit
         silently, with no confirmation of any kind, reported directly by the user as feeling
-        unpolished). The dialog's actual content depends on file state, not just whether one
-        is shown at all:
-          - unsaved changes present: Save / Don't Save / Cancel, offering to save first
-          - nothing unsaved (including no file open at all): a plain Yes/No "really exit?"
+        unpolished). See _confirm_exit() for what is asked.
 
-        Dirty-state detection compares the live edit state against self._saved_edit_state (set
-        in load_dng() on open and save_to_dng() on a successful save) rather than tracking a
-        separate dirty flag, so it can never drift out of sync with what Undo/Redo's own
-        _capture_edit_state()-based comparison already considers "changed" — the exact same
-        equality check _maybe_push_undo_state() already relies on.
+        Unsaved edits are detected by comparing _capture_edit_state() with
+        self._saved_edit_state, the same equality Undo/Redo relies on.
         """
-        dirty = (
-            self.raw is not None and self._saved_edit_state is not None
-            and self._capture_edit_state() != self._saved_edit_state
-        )
-        if dirty:
-            reply = QMessageBox.question(
-                self, "Unsaved Changes",
-                f"'{os.path.basename(self.raw_path)}' has unsaved changes.\n\n"
-                "Save before exiting?",
-                QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
-                QMessageBox.Save,
-            )
-            if reply == QMessageBox.Cancel:
-                event.ignore()
-                return
-            if reply == QMessageBox.Save:
-                if not self.save_to_dng():
-                    # save_to_dng() already showed its own critical dialog explaining why —
-                    # don't also close and lose the file on top of a failed save.
-                    event.ignore()
-                    return
-        else:
-            reply = QMessageBox.question(
-                self, "Exit DNGForge", "Exit DNGForge?",
-                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
-            )
-            if reply != QMessageBox.Yes:
-                event.ignore()
-                return
+        if not self._confirm_exit():
+            event.ignore()
+            return
 
         _terminate_persistent_exiftool()
         if self.raw is not None:
             self.raw.close()
         if self._work_dng_dir is not None:
             self._old_work_dirs.append(self._work_dng_dir)
+        # Working copies already in the session folder stay (SessionStore removes the unused
+        # ones when it saves), minus any full-resolution zoom source built beside them.
+        kept_root = os.path.normcase(self._session_store.directory) + os.sep
         for d in self._old_work_dirs + self._preview_cache.work_dirs():
-            shutil.rmtree(d, ignore_errors=True)
+            if not os.path.normcase(d).startswith(kept_root):
+                shutil.rmtree(d, ignore_errors=True)
+                continue
+            try:
+                os.remove(os.path.join(d, "zoom_source.dng"))
+            except OSError:
+                pass
         for d in self._thumbnail_scan_dirs.values():  # any gallery scan still in flight
             shutil.rmtree(d, ignore_errors=True)
         super().closeEvent(event)

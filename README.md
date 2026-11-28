@@ -55,14 +55,17 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
 - Crop and straighten
 - Default-preview toggle to compare the current edit against the untouched starting point
 - Undo/redo (20-state stack) + revert to last save
-- Per-session edit cache: switching between photos while working through a folder never
-  loses unsaved adjustments, even without saving each one first
+- Edit cache: switching between photos while working through a folder never loses unsaved
+  adjustments, even without saving each one first
+- Work over several sessions: at exit the cache (unsaved adjustments and previews) can be kept
+  for the next session, in `%LOCALAPPDATA%\DNGForge\session`, or cleared. Unsaved adjustments stay
+  provisional: only Save writes them into the DNG. The cache is written at exit, so a crash loses
+  what was done since the program started
 - EXIF metadata panel, filmstrip gallery to browse a folder, with a green/red dot on each
   thumbnail showing whether it's saved with edits or has changes still pending, and a
   right-click "Delete" that moves the file to the Recycle Bin
 - Preview cache: going back to one of the last 50 photos viewed shows its preview without running
-  Adobe DNG Converter again (it is rendered anew if the settings or the file have changed); the
-  cache lasts as long as the session
+  Adobe DNG Converter again (it is rendered anew if the settings or the file have changed)
 - Sliders from the keyboard: Left/Right make fine steps, Down/Up coarse ones (Exposure 0.05 and
   0.5 EV, Temperature 10 and 100 K, Radius 0.1 and 0.5, every other slider 1 and 10)
 - Copy/paste settings between photos

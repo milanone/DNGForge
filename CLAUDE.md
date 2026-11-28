@@ -109,6 +109,23 @@ slider ticks). `Slider` sets them from `ARROW_STEPS` by number of decimals, or f
 Checked with `QTest.keyClick` on Exposure (also radial and graduated), Temperature, Radius and
 Contrast.
 
+## Work carried over between sessions (`SessionStore`, `_confirm_exit()`)
+
+At exit, with cached previews or unsaved edits, the question is Keep / Clear / Cancel (clearing
+unsaved edits asks again); otherwise a plain "Exit DNGForge?". This replaces the Save / Don't Save /
+Cancel dialog described under "Close confirmation". Before it, only the open photo's unsaved state
+was checked and the other photos' edits were lost without a word.
+
+The store is in `%LOCALAPPDATA%\DNGForge\session` (`SESSION_DIR`; tests point it elsewhere):
+`edits.pkl`, `previews.pkl` and `work/` with each cached `work.dng`. Never next to the photos: the
+"no sidecar" rule stands, these are provisional and the user asked for them (a series is processed
+over several sessions). Written at exit only; Save, revert, discard and delete also remove their
+edit from disk at once (`_forget_unsaved()`). A window updates only the photos it touched, so two
+windows do not wipe each other's edits (previews: the last one closed wins). Stored edits are merged
+over the current state, so controls added later do not break old entries. `_render_key()` leaves out
+the crop aspect and the tone mode except Auto, both of which change when a saved file is read back.
+Tried over four separate runs on copies: keep, reopen, save, clear.
+
 ## Preview cache (`PreviewCache`)
 
 Per photo, for the last 50 viewed: the working copy's temp directory, the preview JPEG as Adobe
