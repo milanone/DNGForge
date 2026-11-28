@@ -82,7 +82,10 @@ or producing delivery JPEGs from already-edited DNGs). It opens in its own windo
 DNGForge (**Batch RAW Converter…**, the button above the control panel or the File menu entry) or
 on its own. Started from DNGForge, its source folder is the one DNGForge is working in: the folder
 of the last photo or folder opened, or, before that, the one DNGForge was launched from (the working
-directory, e.g. a file manager's current folder). **Cerca raw** lists the files there. The converter's own interface is in Italian.
+directory, e.g. a file manager's current folder). The raw files there are listed and selected at
+startup; **Cerca raw**, or Enter in the folder field, lists them again. A progress bar counts the
+finished files (it does not move within a single conversion), and **Interrompi** stops after the
+file in progress. The converter's own interface is in Italian.
 DNG output goes into a subfolder, to be opened separately with **Open Folder…**.
 
 Output options:

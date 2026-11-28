@@ -399,7 +399,7 @@ def _esegui_file(src: Path, opts, tools, log_q) -> bool:
 
 def worker(files, opts, tools, log_q, stop_ev):
     ok = err = 0
-    for src in files:
+    for n, src in enumerate(files, 1):
         if stop_ev.is_set():
             log_q.put(("detail", "\nInterrotto dall'utente."))
             break
@@ -413,6 +413,7 @@ def worker(files, opts, tools, log_q, stop_ev):
         except Exception as e:
             err += 1
             log_q.put(("error", f"    ✗ Eccezione: {e}"))
+        log_q.put(("progress", n))  # file concluso, riuscito o no
     log_q.put(("summary", f"\n{'='*60}\nCompletato: {ok} OK, {err} errori\n{'='*60}"))
     log_q.put(("done", None))
 
@@ -433,6 +434,7 @@ class App(tk.Tk):
         self._log_q = queue.Queue()
         self._tools = rileva_tool()
         self._dims_cache: dict = {}
+        self._n_total = self._n_done = 0  # file del lotto in corso, per la barra
         self._outdir_auto = True  # True finché l'utente non modifica a mano il nome cartella
         self._res_per_format = dict(RES_DEFAULT_PER_FORMAT)
 
@@ -442,6 +444,9 @@ class App(tk.Tk):
         self._aggiorna_stato_tool()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._poll_log()
+        # La cartella di lavoro (quella passata da DNGForge o dal file manager) viene
+        # elencata subito, senza premere "Cerca raw".
+        self._cerca_file()
 
     # ------------------------------------------------------------------ UI
     def _build_ui(self):
@@ -451,8 +456,9 @@ class App(tk.Tk):
         frm_dir = ttk.LabelFrame(self, text="Cartella sorgente (contenente i .dng/.nef)")
         frm_dir.pack(fill="x", **pad)
         self._var_dir = tk.StringVar(value=str(Path.cwd()))
-        ttk.Entry(frm_dir, textvariable=self._var_dir).pack(
-            side="left", fill="x", expand=True, padx=5, pady=5)
+        e_dir = ttk.Entry(frm_dir, textvariable=self._var_dir)
+        e_dir.pack(side="left", fill="x", expand=True, padx=5, pady=5)
+        e_dir.bind("<Return>", lambda _e: self._cerca_file())
         ttk.Button(frm_dir, text="Sfoglia…", command=self._scegli_dir).pack(side="left", padx=2)
         ttk.Button(frm_dir, text="Cartella corrente", command=self._dir_corrente).pack(side="left", padx=5)
 
@@ -559,6 +565,8 @@ class App(tk.Tk):
         self._btn_start.pack(side="left")
         self._btn_stop = ttk.Button(frm_run, text="⏹  Interrompi", command=self._interrompi, state="disabled")
         self._btn_stop.pack(side="left", padx=8)
+        self._progress = ttk.Progressbar(frm_run, mode="determinate", length=260)
+        self._progress.pack(side="left", padx=(8, 0))
         self._lbl_stato = ttk.Label(frm_run, text="")
         self._lbl_stato.pack(side="left", padx=10)
 
@@ -773,7 +781,9 @@ class App(tk.Tk):
         self._stop_ev.clear()
         self._btn_start.configure(state="disabled")
         self._btn_stop.configure(state="normal")
-        self._lbl_stato.config(text="In corso…")
+        self._n_total, self._n_done = len(files), 0
+        self._progress.configure(maximum=self._n_total, value=0)
+        self._lbl_stato.config(text=f"In corso… 0 di {self._n_total}")
         threading.Thread(target=worker,
                          args=(files, opts, self._tools, self._log_q, self._stop_ev),
                          daemon=True).start()
@@ -801,9 +811,15 @@ class App(tk.Tk):
                 if tag == "done":
                     self._btn_start.configure(state="normal")
                     self._btn_stop.configure(state="disabled")
-                    self._lbl_stato.config(text="Completato")
+                    esito = "Completato" if self._n_done == self._n_total else "Interrotto"
+                    self._lbl_stato.config(text=f"{esito}: {self._n_done} di {self._n_total}")
                     for i in range(3):
                         self.after(i * 250, self.bell)
+                elif tag == "progress":
+                    self._n_done = msg
+                    self._progress.configure(value=msg)
+                    fase = "Interruzione…" if self._stop_ev.is_set() else "In corso…"
+                    self._lbl_stato.config(text=f"{fase} {msg} di {self._n_total}")
                 else:
                     self._log_write(tag, msg)
         except queue.Empty:
