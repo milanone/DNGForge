@@ -1266,6 +1266,25 @@ def clamp_crop_to_rotation(crop: dict, w: int, h: int) -> dict:
     }
 
 
+def infer_crop_aspect(crop: dict, w: int, h: int) -> str:
+    """The CROP_ASPECT_RATIOS label a crop rectangle was locked to, from its geometry alone:
+    the file stores only the rectangle. The nearest preset within a very tight tolerance
+    (a 3:2 sensor's own ratio can differ from exact 3:2 by only 0.13%), else "Freeform".
+    """
+    height = (crop["bottom"] - crop["top"]) * h
+    if height <= 0:
+        return "Freeform"
+    ratio = (crop["right"] - crop["left"]) * w / height
+    errors = []
+    for label, preset in CROP_ASPECT_RATIOS.items():
+        if preset is None:
+            continue
+        value = w / h if preset == "original" else preset
+        errors.append((abs(ratio / value - 1.0), label))
+    error, label = min(errors)
+    return label if error < 5e-4 else "Freeform"
+
+
 class NoWheelSlider(QSlider):
     """A QSlider that ignores mouse-wheel events instead of nudging its value.
 
@@ -5067,7 +5086,8 @@ class DNGForge(QMainWindow):
             self.crop_enable_btn.setChecked(False)
             return
         if self.crop is None:
-            self.crop = {"angle": 0.0, "left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0}
+            self.crop = {"angle": 0.0, "left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0,
+                         "aspect": "Original"}
             self.crop_rotation_slider.set_value(0.0)
             # Default to "Original" (the raw's own aspect ratio), not Freeform —
             # user-requested. A fresh crop already starts as the full 0..1 frame, which by
@@ -5107,6 +5127,7 @@ class DNGForge(QMainWindow):
         if self.crop is None or self.raw is None:
             return
         label = self.crop_aspect_combo.currentText()
+        self.crop["aspect"] = label  # travels with undo, the session cache and Copy Settings
         ratio = CROP_ASPECT_RATIOS.get(label)
         if ratio == "original":
             ratio = self.raw.sizes.width / self.raw.sizes.height
@@ -5221,15 +5242,29 @@ class DNGForge(QMainWindow):
         self.crop_enable_btn.blockSignals(False)
         self.crop_controls.setVisible(has_crop)
         self.crop_reset_btn.setVisible(has_crop)
-        # Aspect preset isn't persisted, only the resulting geometry — always comes back
-        # as Freeform (the ratio the saved rectangle happens to have isn't tracked).
-        self.crop_aspect_combo.blockSignals(True)
-        self.crop_aspect_combo.setCurrentIndex(0)
-        self.crop_aspect_combo.blockSignals(False)
-        self.image_label.crop_aspect = None
+        self._sync_crop_aspect_ui()
         if has_crop:
             self.crop_rotation_slider.set_value(self.crop["angle"])
         self._update_crop_overlay()
+
+    def _sync_crop_aspect_ui(self):
+        """Aspect combo and corner-drag lock for self.crop. The chosen preset is kept in the
+        crop dict while the program runs; a crop read from a file has only its rectangle, so
+        the preset is inferred from it.
+        """
+        label, frac_ratio = "Freeform", None
+        if self.crop is not None and self.raw is not None:
+            w, h = self.raw.sizes.width, self.raw.sizes.height
+            label = self.crop.get("aspect") or infer_crop_aspect(self.crop, w, h)
+            ratio = CROP_ASPECT_RATIOS.get(label)
+            if ratio == "original":
+                ratio = w / h
+            if ratio:
+                frac_ratio = ratio * h / w
+        self.crop_aspect_combo.blockSignals(True)
+        self.crop_aspect_combo.setCurrentText(label)
+        self.crop_aspect_combo.blockSignals(False)
+        self.image_label.crop_aspect = frac_ratio
 
     def _set_tone_controls_enabled(self, enabled):
         for s in (self.exposure_slider, self.contrast_slider, self.highlights_slider,
@@ -6837,6 +6872,7 @@ class DNGForge(QMainWindow):
             self.crop_reset_btn.setVisible(has_crop)
             if has_crop:
                 self.crop_rotation_slider.set_value(self.crop["angle"])
+            self._sync_crop_aspect_ui()
             self._update_crop_overlay()
         finally:
             self._restoring_state = False

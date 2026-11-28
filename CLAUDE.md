@@ -92,6 +92,15 @@ uncompressed thumbnail of lossless files is therefore not updated with the edits
 of two D7200-size lossless DNGs and one lossy: save, reopen, save again, raw data unchanged,
 `exiftool -validate` OK.
 
+## Crop aspect preset
+
+The chosen preset is kept in the crop dict (`crop["aspect"]`), so undo, the session cache and Copy
+Settings carry it. The file stores only the rectangle: after reopening, `infer_crop_aspect()` picks
+the preset from the geometry (tolerance 0.05%, enough to tell Original from 3:2 on a 6016x4016
+sensor). Consequence: a Freeform crop that happens to have a preset's exact proportions comes back
+from disk as that preset. `_sync_crop_aspect_ui()` sets both the combo and the drag lock. Checked
+for every preset on 12 and 24 MP files: switching photos and back, and save then reopen.
+
 ## Slider arrow keys
 
 `NoWheelSlider.keyPressEvent()`: Left/Right move by `fine_step`, Down/Up by `coarse_step` (in
