@@ -113,6 +113,26 @@ effective crop is the one it was rendered for. Checked at 400% on a D90 file wit
 3 degrees, -5 and 12 degrees with crop: patch within 1 preview pixel of the area it covers. Still
 not handled: radial/graduated filters and spot removal are not composited with a rotated crop.
 
+## Rotation: Adobe's crop convention, straighten tool
+
+**CONFIRMED BUG, fixed.** `crs:CropTop/Left/Bottom/Right` with a `CropAngle` are two opposite
+corners of the rotated rectangle located in the *unrotated* image, not the rectangle in the
+straightened frame (measured: rectangle 3430x2278 written at +10 degrees came out 3774x1648).
+Positive CropAngle turns the content counter-clockwise. The app wrote its straightened-frame
+rectangle directly, so every rotated crop had wrong proportions and framing. The in-memory crop is
+unchanged (straightened frame); `crop_to_xmp()` / `crop_from_xmp()` convert at the file boundary.
+While editing a turned crop the guide shows `_guide_frame()` (largest inscribed rectangle) and the
+overlay is mapped into it. Files saved before this fix with a rotation read back as what Adobe
+rendered, not as what was meant. This supersedes "same fraction convention, no unit conversion"
+in the Crop & Straighten sections.
+
+Rotation and "Straighten (draw line)" work without Crop mode. A crop made only to hold a rotation
+is flagged `crop["auto"]`: recomputed from the full frame at each angle, dropped at zero; dragging
+it or picking an aspect makes it the user's own. The drawn line (or its perpendicular, if nearer
+vertical) is made level: new angle = angle - tilt, tilt counter-clockwise on screen.
+
+Not verified: portrait-orientation files (EXIF Orientation other than 1) with a crop.
+
 ## Slider arrow keys
 
 `NoWheelSlider.keyPressEvent()`: Left/Right move by `fine_step`, Down/Up by `coarse_step` (in

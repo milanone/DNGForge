@@ -70,6 +70,8 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
   Adobe DNG Converter again (it is rendered anew if the settings or the file have changed)
 - **Save DNG** from the File menu (Ctrl+S), from the button above the control panel, or by
   right-clicking a filmstrip thumbnail (saves that photo, then returns to the open one)
+- Straightening without entering Crop: a Rotation slider, or **Straighten (draw line)** and a drag
+  along something that should be horizontal or vertical (Esc cancels)
 - Enter applies the crop being edited (in a number field it only confirms the typed value)
 - Sliders from the keyboard: clicking a slider's name selects it without changing its value (the
   name turns red and underlined). Left/Right make fine steps, Down/Up coarse ones (Exposure 0.05 and

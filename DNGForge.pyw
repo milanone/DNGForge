@@ -1328,6 +1328,45 @@ class NoWheelSlider(QSlider):
             super().keyPressEvent(event)
 
 
+def _turn(x, y, angle_deg):
+    """Rotates a screen vector (y down) by angle_deg counter-clockwise as seen on screen."""
+    a = math.radians(angle_deg)
+    return x * math.cos(a) + y * math.sin(a), -x * math.sin(a) + y * math.cos(a)
+
+
+def crop_to_xmp(crop: dict, w: int, h: int) -> dict:
+    """The app keeps a crop as a rectangle in the *straightened* frame (the image turned by
+    crop["angle"] about its centre). Adobe's crs:Crop* instead are two opposite corners of
+    that rectangle located in the *unrotated* image; CropAngle > 0 turns the content
+    counter-clockwise. Measured on Adobe DNG Converter output: writing the straightened
+    rectangle directly gave a frame of the wrong proportions at any non-zero angle.
+    """
+    angle = crop.get("angle", 0.0)
+    if not angle:
+        return dict(crop)
+    cx = (crop["left"] + crop["right"]) / 2.0 * w - w / 2.0
+    cy = (crop["top"] + crop["bottom"]) / 2.0 * h - h / 2.0
+    ox, oy = _turn(cx, cy, -angle)
+    dx, dy = _turn((crop["right"] - crop["left"]) * w / 2.0, (crop["bottom"] - crop["top"]) * h / 2.0, -angle)
+    return {**crop,
+            "left": (ox + w / 2.0 - dx) / w, "top": (oy + h / 2.0 - dy) / h,
+            "right": (ox + w / 2.0 + dx) / w, "bottom": (oy + h / 2.0 + dy) / h}
+
+
+def crop_from_xmp(crop: dict, w: int, h: int) -> dict:
+    """Inverse of crop_to_xmp()."""
+    angle = crop.get("angle", 0.0)
+    if not angle:
+        return dict(crop)
+    ox = (crop["left"] + crop["right"]) / 2.0 * w - w / 2.0
+    oy = (crop["top"] + crop["bottom"]) / 2.0 * h - h / 2.0
+    cx, cy = _turn(ox, oy, angle)
+    sw, sh = _turn((crop["right"] - crop["left"]) * w, (crop["bottom"] - crop["top"]) * h, angle)
+    return {**crop,
+            "left": (cx + w / 2.0 - sw / 2.0) / w, "right": (cx + w / 2.0 + sw / 2.0) / w,
+            "top": (cy + h / 2.0 - sh / 2.0) / h, "bottom": (cy + h / 2.0 + sh / 2.0) / h}
+
+
 class SliderNameLabel(QLabel):
     """A slider's name. Clicking it gives the slider the keyboard without touching its value
     (a click on the slider itself, even on the handle, easily moves it a little and starts a
@@ -1734,6 +1773,7 @@ class ImageLabel(QLabel):
     lineChanged = Signal(dict)
     lineSelected = Signal(int)
     cropChanged = Signal(dict)
+    straightenDrawn = Signal(float)  # tilt of the line from the nearest axis, degrees counter-clockwise
     spotChanged = Signal(dict)
     spotSelected = Signal(int)
     zoomRequested = Signal(int)  # +1 (in) or -1 (out), emitted on Ctrl+wheel
@@ -1768,6 +1808,9 @@ class ImageLabel(QLabel):
         self._crop_drag_mode = None  # None | 'tl' | 'tr' | 'bl' | 'br' | 'move'
         self._crop_move_start = None  # (mouse_px, mouse_py, left, top, right, bottom) while dragging 'move'
         self.crop_aspect = None  # target (right-left)/(bottom-top) fraction ratio, or None (freeform)
+        self.crop_aspect_scale = 1.0
+        self.straighten_armed = False  # next drag draws the line that has to become level
+        self._straighten_line = None   # (start, end) in widget pixels while drawing
         self.overlay_spots = []  # list of dict(dest_x, dest_y, src_x, src_y, radius), one per spot-removal region
         self.selected_spot_index = -1
         self._spot_drag_mode = None  # None | 'dest' | 'src' | 'resize'
@@ -1984,6 +2027,10 @@ class ImageLabel(QLabel):
             return super().mousePressEvent(event)
         pos = event.position()
 
+        if self.straighten_armed:
+            self._straighten_line = (pos, pos)
+            return
+
         if self.zoom_select_armed:
             self._zoom_select_origin = QPoint(int(pos.x()), int(pos.y()))
             if self._zoom_rubber_band is None:
@@ -2067,6 +2114,10 @@ class ImageLabel(QLabel):
     # (harmless, but confusing) tiny pan instead.
 
     def mouseMoveEvent(self, event):
+        if self._straighten_line is not None:
+            self._straighten_line = (self._straighten_line[0], event.position())
+            self.update()
+            return
         if self.zoom_select_armed and self._zoom_select_origin is not None:
             pos = event.position()
             current = QPoint(int(pos.x()), int(pos.y()))
@@ -2179,11 +2230,12 @@ class ImageLabel(QLabel):
             anchor_y = c["bottom"] if self._crop_drag_mode in ("tl", "tr") else c["top"]
             new_x, new_y = fx, fy
             if self.crop_aspect:
+                lock = self.crop_aspect * self.crop_aspect_scale
                 dw, dh = abs(fx - anchor_x), abs(fy - anchor_y)
-                if dw / self.crop_aspect >= dh:
-                    dh = dw / self.crop_aspect
+                if dw / lock >= dh:
+                    dh = dw / lock
                 else:
-                    dw = dh * self.crop_aspect
+                    dw = dh * lock
                 new_x = anchor_x + (dw if fx >= anchor_x else -dw)
                 new_y = anchor_y + (dh if fy >= anchor_y else -dh)
             left, right = min(anchor_x, new_x), max(anchor_x, new_x)
@@ -2262,6 +2314,15 @@ class ImageLabel(QLabel):
         self.spotChanged.emit(dict(s))
 
     def mouseReleaseEvent(self, event):
+        if self._straighten_line is not None:
+            start, end = self._straighten_line[0], event.position()
+            self._straighten_line = None
+            self.update()
+            dx, dy = end.x() - start.x(), end.y() - start.y()
+            if math.hypot(dx, dy) >= 20:  # shorter is a stray click: stay armed
+                # as in Lightroom, a line closer to vertical straightens a vertical
+                self.straightenDrawn.emit((math.degrees(math.atan2(-dy, dx)) + 45.0) % 90.0 - 45.0)
+            return
         if self.zoom_select_armed and self._zoom_select_origin is not None:
             pos = event.position()
             end = QPoint(int(pos.x()), int(pos.y()))
@@ -2324,10 +2385,14 @@ class ImageLabel(QLabel):
     def paintEvent(self, event):
         super().paintEvent(event)
         if (not self.overlay_ellipses and not self.overlay_lines and self.overlay_crop is None
-                and not self.overlay_spots and not self._spinner_active):
+                and not self.overlay_spots and not self._spinner_active and self._straighten_line is None):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+        if self._straighten_line is not None:
+            for colour, width in ((QColor(0, 0, 0, 160), 4), (QColor(255, 220, 0), 2)):
+                painter.setPen(QPen(colour, width))
+                painter.drawLine(*self._straighten_line)
 
         if self.overlay_crop is not None:
             self._paint_crop(painter)
@@ -3926,6 +3991,9 @@ class DNGForge(QMainWindow):
         only when the focused widget did not take them; a number field passes Enter on after
         committing its value, so there Enter must stop at the value.
         """
+        if event.key() == Qt.Key_Escape and self.straighten_btn.isChecked():
+            self.straighten_btn.setChecked(False)
+            return
         if (event.key() in (Qt.Key_Return, Qt.Key_Enter) and self._crop_editing
                 and not isinstance(QApplication.focusWidget(), QLineEdit)):
             self.crop_enable_btn.click()
@@ -4040,6 +4108,7 @@ class DNGForge(QMainWindow):
         self.image_label.lineChanged.connect(self._on_line_dragged)
         self.image_label.lineSelected.connect(self._on_line_selected)
         self.image_label.cropChanged.connect(self._on_crop_dragged)
+        self.image_label.straightenDrawn.connect(self._on_straighten_drawn)
         self.image_label.spotChanged.connect(self._on_spot_dragged)
         self.image_label.spotSelected.connect(self._on_spot_selected)
         self.image_label.zoomRequested.connect(self._zoom_step)
@@ -4259,6 +4328,14 @@ class DNGForge(QMainWindow):
         crop_buttons.addWidget(self.crop_reset_btn)
         crop_layout.addLayout(crop_buttons)
 
+        # Straightening needs no Crop mode: both controls are always there.
+        self.straighten_btn = QPushButton("Straighten (draw line)")
+        self.straighten_btn.setCheckable(True)
+        self.straighten_btn.setToolTip(
+            "Drag on the image along something that should be horizontal or vertical (Esc cancels)")
+        self.straighten_btn.toggled.connect(self._on_straighten_toggled)
+        crop_layout.addWidget(self.straighten_btn)
+
         self.crop_controls = QWidget()
         cc_layout = QVBoxLayout(self.crop_controls)
         cc_layout.setContentsMargins(0, 0, 0, 0)
@@ -4268,9 +4345,9 @@ class DNGForge(QMainWindow):
         cc_layout.addWidget(self.crop_aspect_combo)
         self.crop_rotation_slider = Slider("Rotation", -45, 45, 0, step=0.1, decimals=1,
                                             on_change=self._on_crop_rotation_changed)
-        cc_layout.addWidget(self.crop_rotation_slider)
         self.crop_controls.setVisible(False)
         crop_layout.addWidget(self.crop_controls)
+        crop_layout.addWidget(self.crop_rotation_slider)
 
         basic_layout.addWidget(crop_group)
 
@@ -5256,6 +5333,7 @@ class DNGForge(QMainWindow):
         toggle was found to confusingly discard the crop on re-check)."""
         self.crop = None
         self._crop_editing = False
+        self.crop_rotation_slider.set_value(0.0)
         self.crop_enable_btn.blockSignals(True)
         self.crop_enable_btn.setChecked(False)
         self.crop_enable_btn.blockSignals(False)
@@ -5272,6 +5350,7 @@ class DNGForge(QMainWindow):
         if self.crop is None or self.raw is None:
             return
         label = self.crop_aspect_combo.currentText()
+        self.crop.pop("auto", None)
         self.crop["aspect"] = label  # travels with undo, the session cache and Copy Settings
         ratio = CROP_ASPECT_RATIOS.get(label)
         if ratio == "original":
@@ -5316,10 +5395,43 @@ class DNGForge(QMainWindow):
         c["top"], c["bottom"] = top, top + new_h
         self._update_crop_overlay()
 
-    def _on_crop_rotation_changed(self):
-        if self.crop is None or self.raw is None:
+    def _on_straighten_toggled(self, armed):
+        if armed and self.raw is None:
+            self.straighten_btn.setChecked(False)
             return
-        self.crop["angle"] = self.crop_rotation_slider.value()
+        self.image_label.straighten_armed = armed
+        if armed:
+            self.image_label.setCursor(Qt.CrossCursor)
+            self.statusBar().showMessage("Drag along a line that should be horizontal or vertical", 6000)
+        else:
+            self.image_label.unsetCursor()
+
+    def _on_straighten_drawn(self, tilt):
+        self.straighten_btn.setChecked(False)
+        slider = self.crop_rotation_slider
+        angle = _clamp(slider.value() - tilt, -45.0, 45.0)
+        slider.slider.setValue(round(angle * slider.scale))  # emits the usual change
+
+    def _on_crop_rotation_changed(self):
+        if self.raw is None:
+            return
+        angle = self.crop_rotation_slider.value()
+        if self.crop is None:
+            if not angle:
+                return
+            # A crop that exists only to hold the rotation ("auto"): recomputed from the full
+            # frame at every angle, and dropped again at zero.
+            self.crop = {"angle": 0.0, "left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0,
+                         "aspect": "Original", "auto": True}
+            self._sync_crop_aspect_ui()
+            self.crop_controls.setVisible(True)
+            self.crop_reset_btn.setVisible(True)
+        if self.crop.get("auto"):
+            if not angle and not self._crop_editing:
+                self._reset_crop()
+                return
+            self.crop.update({"left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0})
+        self.crop["angle"] = angle
         self.crop = clamp_crop_to_rotation(self.crop, self.raw.sizes.width, self.raw.sizes.height)
         if self.image_label.crop_aspect:
             # clamping to the rotated bounds can shrink one axis more than the other and
@@ -5355,17 +5467,24 @@ class DNGForge(QMainWindow):
         """
         if self.crop is None:
             return
-        self.crop.update({"left": geom["left"], "top": geom["top"],
-                           "right": geom["right"], "bottom": geom["bottom"]})
+        g = self._guide_frame() if self._crop_editing else {"left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0}
+        gw, gh = g["right"] - g["left"], g["bottom"] - g["top"]
+        self.crop.pop("auto", None)  # now the user's own rectangle
+        self.crop.update({"left": g["left"] + geom["left"] * gw, "right": g["left"] + geom["right"] * gw,
+                          "top": g["top"] + geom["top"] * gh, "bottom": g["top"] + geom["bottom"] * gh})
         if not self._crop_editing:
             self._schedule_update()
 
     def _update_crop_overlay(self):
         if self.crop is not None and self._crop_editing:
+            g = self._guide_frame()
+            gw, gh = g["right"] - g["left"], g["bottom"] - g["top"]
             self.image_label.overlay_crop = {
-                "left": self.crop["left"], "top": self.crop["top"],
-                "right": self.crop["right"], "bottom": self.crop["bottom"],
+                "left": (self.crop["left"] - g["left"]) / gw, "right": (self.crop["right"] - g["left"]) / gw,
+                "top": (self.crop["top"] - g["top"]) / gh, "bottom": (self.crop["bottom"] - g["top"]) / gh,
             }
+            # crop_aspect is a ratio of image fractions; the drag works in fractions of the guide
+            self.image_label.crop_aspect_scale = gh / gw
         else:
             self.image_label.overlay_crop = None
         self.image_label.update()
@@ -5388,8 +5507,7 @@ class DNGForge(QMainWindow):
         self.crop_controls.setVisible(has_crop)
         self.crop_reset_btn.setVisible(has_crop)
         self._sync_crop_aspect_ui()
-        if has_crop:
-            self.crop_rotation_slider.set_value(self.crop["angle"])
+        self.crop_rotation_slider.set_value(self.crop["angle"] if has_crop else 0.0)
         self._update_crop_overlay()
 
     def _sync_crop_aspect_ui(self):
@@ -5728,6 +5846,8 @@ class DNGForge(QMainWindow):
         self.spots = read_spot_removals(self.exiftool_path, path, tags=combined_tags)
         self._select_spot(-1)  # none active-selected; restored spots still drawn
         self.crop = read_crop(self.exiftool_path, path, tags=combined_tags)
+        if self.crop:
+            self.crop = crop_from_xmp(self.crop, self.raw.sizes.width, self.raw.sizes.height)
         self._restore_crop_ui()
         self._update_metadata_panel(path)
         # Reuses metadata_values (already fetched for the Metadata panel, including
@@ -5981,6 +6101,8 @@ class DNGForge(QMainWindow):
         self._select_spot(-1)
         self.crop = None
         self._crop_editing = False
+        self.crop_rotation_slider.set_value(0.0)
+        self.straighten_btn.setChecked(False)
         self.crop_enable_btn.setChecked(False)
         self.crop_controls.setVisible(False)
         self.crop_reset_btn.setVisible(False)
@@ -6174,8 +6296,20 @@ class DNGForge(QMainWindow):
         if not self.crop:
             return None
         if self._crop_editing and not for_save:
-            return {"angle": self.crop["angle"], "left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0}
+            return self._guide_frame()
         return self.crop
+
+    def _guide_frame(self):
+        """The frame shown while the crop is edited: the whole image, or, when it is turned,
+        the largest upright rectangle without empty corners (Adobe renders no empty areas).
+        """
+        angle = self.crop["angle"]
+        if not angle or self.raw is None:
+            return {"angle": angle, "left": 0.0, "top": 0.0, "right": 1.0, "bottom": 1.0}
+        w, h = self.raw.sizes.width, self.raw.sizes.height
+        mw, mh = max_inscribed_rect(w, h, angle)
+        return {"angle": angle, "left": (1 - mw / w) / 2, "right": (1 + mw / w) / 2,
+                "top": (1 - mh / h) / 2, "bottom": (1 + mh / h) / 2}
 
     def _local_filters_for_render(self, for_save: bool = False):
         """radial_filters/gradient_filters/spots are stored as fractions of the *full raw
@@ -6382,6 +6516,7 @@ class DNGForge(QMainWindow):
         state["tone_mode"] = state["tone_mode"] == "Auto"
         if state["crop"] is not None:
             state["crop"].pop("aspect", None)  # a copy: _capture_edit_state() deep-copies it
+            state["crop"].pop("auto", None)
         return state, self._crop_editing
 
     def _schedule_dngconv_render(self):
@@ -7034,8 +7169,7 @@ class DNGForge(QMainWindow):
             self.crop_enable_btn.blockSignals(False)
             self.crop_controls.setVisible(has_crop)
             self.crop_reset_btn.setVisible(has_crop)
-            if has_crop:
-                self.crop_rotation_slider.set_value(self.crop["angle"])
+            self.crop_rotation_slider.set_value(self.crop["angle"] if has_crop else 0.0)
             self._sync_crop_aspect_ui()
             self._update_crop_overlay()
         finally:
@@ -7324,6 +7458,7 @@ class DNGForge(QMainWindow):
         # method's docstring) — save always passes for_save=True to get the real crop.
         effective_crop = self._effective_crop_for_render(for_save)
         if effective_crop:
+            effective_crop = crop_to_xmp(effective_crop, self.raw.sizes.width, self.raw.sizes.height)
             args += [
                 "-XMP-crs:HasCrop=True",
                 f"-XMP-crs:CropTop={effective_crop['top']:.6f}",
