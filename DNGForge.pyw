@@ -1276,10 +1276,27 @@ class NoWheelSlider(QSlider):
     just not calling super() — makes Qt propagate it up to the parent widget chain, so the
     QScrollArea still scrolls normally; only click-and-drag (or the keyboard) can change the
     value now.
+
+    The arrow keys have two sizes of step (QSlider itself moves all four by singleStep):
+    Left/Right fine, Down/Up coarse. Both are in slider ticks, set by the owning Slider.
     """
+
+    fine_step = 1
+    coarse_step = 10
 
     def wheelEvent(self, event):
         event.ignore()
+
+    def keyPressEvent(self, event):
+        steps = {
+            Qt.Key_Left: -self.fine_step, Qt.Key_Right: self.fine_step,
+            Qt.Key_Down: -self.coarse_step, Qt.Key_Up: self.coarse_step,
+        }
+        if event.key() in steps:
+            self.setValue(self.value() + steps[event.key()])  # clamped to the range by Qt
+            event.accept()
+        else:
+            super().keyPressEvent(event)
 
 
 class NoWheelComboBox(QComboBox):
@@ -1363,7 +1380,11 @@ class Slider(QWidget):
     """Labeled slider with a live, directly-editable numeric readout, scaled from int ticks to
     a float range."""
 
-    def __init__(self, label, minimum, maximum, default, step=1, decimals=0, on_change=None):
+    # (Left/Right, Down/Up) arrow-key steps in slider units, by number of decimals
+    ARROW_STEPS = {0: (1, 10), 1: (0.1, 0.5), 2: (0.05, 0.5)}
+
+    def __init__(self, label, minimum, maximum, default, step=1, decimals=0, on_change=None,
+                 arrow_steps=None):
         super().__init__()
         self.decimals = decimals
         self.scale = 10 ** decimals
@@ -1372,6 +1393,9 @@ class Slider(QWidget):
         self.slider.setMinimum(int(minimum * self.scale))
         self.slider.setMaximum(int(maximum * self.scale))
         self.slider.setSingleStep(int(step * self.scale))
+        fine, coarse = arrow_steps or self.ARROW_STEPS[decimals]
+        self.slider.fine_step = round(fine * self.scale)
+        self.slider.coarse_step = round(coarse * self.scale)
         self.slider.setValue(int(default * self.scale))
 
         self.value_label = ValueLineEdit(self._fmt(default))
@@ -4089,7 +4113,8 @@ class DNGForge(QMainWindow):
         self.wb_mode.currentIndexChanged.connect(self._on_wb_mode_changed)
         wb_layout.addWidget(self.wb_mode)
 
-        self.temp_slider = Slider("Temperature", 2000, 12000, 5500, step=50, on_change=self._on_wb_slider_changed)
+        self.temp_slider = Slider("Temperature", 2000, 12000, 5500, step=50, on_change=self._on_wb_slider_changed,
+                                  arrow_steps=(10, 100))
         self.tint_slider = Slider("Tint", -150, 150, 0, on_change=self._on_wb_slider_changed)
         wb_layout.addWidget(self.temp_slider)
         wb_layout.addWidget(self.tint_slider)

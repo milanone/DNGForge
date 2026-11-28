@@ -81,6 +81,14 @@ every way of opening goes through. Without it a NEF passed as argument, or picke
 "All files" filter, was read by rawpy and `save_to_dng()` would have rewritten the original raw in
 place. Tried with a copy of the D90 NEF as argument: warning shown, file hash unchanged.
 
+## Slider arrow keys
+
+`NoWheelSlider.keyPressEvent()`: Left/Right move by `fine_step`, Down/Up by `coarse_step` (in
+slider ticks). `Slider` sets them from `ARROW_STEPS` by number of decimals, or from `arrow_steps=`
+(Temperature). Integer sliders cannot go below 1, so there the difference is the coarse 10.
+Checked with `QTest.keyClick` on Exposure (also radial and graduated), Temperature, Radius and
+Contrast.
+
 ## Preview cache (`PreviewCache`)
 
 Per photo, for the last 50 viewed: the working copy's temp directory, the preview JPEG as Adobe

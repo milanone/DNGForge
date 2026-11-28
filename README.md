@@ -63,6 +63,8 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
 - Preview cache: going back to one of the last 50 photos viewed shows its preview without running
   Adobe DNG Converter again (it is rendered anew if the settings or the file have changed); the
   cache lasts as long as the session
+- Sliders from the keyboard: Left/Right make fine steps, Down/Up coarse ones (Exposure 0.05 and
+  0.5 EV, Temperature 10 and 100 K, Radius 0.1 and 0.5, every other slider 1 and 10)
 - Copy/paste settings between photos
 - RGB histogram
 
