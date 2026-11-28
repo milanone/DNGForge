@@ -3855,14 +3855,16 @@ class DNGForge(QMainWindow):
         self._zoom_detail_generation = 0
         self._last_zoom_detail_state = None  # (edit_state, region) the last detail render was for
         self._pending_zoom_detail_region = None  # region the in-flight thread was started with
+        self._pending_zoom_detail_frame = None   # effective crop it was started with
+        self._zoom_detail_frame = None           # same, for the patch on screen
         self._pending_zoom_detail_cap = None     # its correct (native-capped) target size —
         # see ZOOM_DETAIL_MIN_REQUEST_SIDE for why the actual Adobe request can exceed this
         self._pending_zoom_detail_native_capped = None  # True if that cap came from native
         # resolution, not ZOOM_DETAIL_MAX_SIDE — shown in the status bar once it lands
         self._zoom_detail_pixmap = None    # current high-res patch, or None — composited on top
         # of the normal (lower-res) preview in _update_image_label(), never replaces it outright
-        self._zoom_detail_region = None    # fractions {left,top,right,bottom} of the *original
-        # full raw frame* the current _zoom_detail_pixmap covers, or None
+        self._zoom_detail_region = None    # fractions {left,top,right,bottom} of the *rendered
+        # frame* (crop applied) the current _zoom_detail_pixmap covers, or None
         self._zoom_detail_timer = QTimer(self)
         self._zoom_detail_timer.setSingleShot(True)
         self._zoom_detail_timer.timeout.connect(self._schedule_zoom_detail_render)
@@ -6181,13 +6183,11 @@ class DNGForge(QMainWindow):
         Converter only ever renders the *effective crop* (see _effective_crop_for_render())
         — so LocalAdjustmentRenderThread/_render_local_adjustments_composite(), which work
         entirely in the rendered frame's own pixel space, need these remapped into that
-        frame's own fractions first, the same transform _region_within_effective_crop()
-        already does for the zoom-detail pipeline's region (points scale/translate by the
-        crop's own left/top/width/height; lengths — rx/ry/radius — scale only).
+        frame's own fractions first (points scale/translate by the crop's own
+        left/top/width/height; lengths — rx/ry/radius — scale only).
 
         Returns None when compositing isn't possible right now — a rotated effective crop
-        (mapping a sub-rectangle back through a rotation isn't handled, same scope limit
-        _region_within_effective_crop() already has) or a degenerate crop — signaling the
+        (mapping the regions through a rotation isn't handled) or a degenerate crop — signaling the
         caller to fall back to the plain DngConverterRenderThread/single-render path
         instead of showing a misplaced region. Otherwise returns (radial, gradient, spots),
         each freshly deep-copied so the caller can hand them to a background thread safely.
@@ -6622,12 +6622,11 @@ class DNGForge(QMainWindow):
 
     def _compute_visible_region(self):
         """The currently visible viewport, as fractions {left, top, right, bottom} of the
-        *original full raw frame*. Composes the work-copy pixmap's own extent (which
-        already reflects any committed crop, via _effective_crop_for_render()) with the
-        current scroll position and zoom level. Returns None when there's nothing sensible
-        to compute — no explicit zoom, no preview yet, or a *rotated* crop/guide (mapping a
-        sub-rectangle back through a rotation isn't handled; the plain lower-res preview
-        stays on screen in that case, same graceful degradation used elsewhere here).
+        *rendered frame* (what _preview_pixmap shows, crop and straighten already applied).
+        The detail render is that same frame at a higher resolution, so the fractions carry
+        over to it unchanged whatever the crop or rotation. (They used to be mapped to the
+        raw frame and back, which was not done for rotated crops: no detail at all there.)
+        Returns None when there is no explicit zoom or no preview yet.
         """
         if self._zoom_level is None or self._preview_pixmap is None or self._preview_pixmap.isNull():
             return None
@@ -6642,18 +6641,21 @@ class DNGForge(QMainWindow):
         x1, y1 = min(x0 + vp_w, scaled_w), min(y0 + vp_h, scaled_h)
         if x1 <= x0 or y1 <= y0:
             return None
-        left, top = x0 / scaled_w, y0 / scaled_h
-        right, bottom = x1 / scaled_w, y1 / scaled_h
+        return {"left": x0 / scaled_w, "top": y0 / scaled_h,
+                "right": x1 / scaled_w, "bottom": y1 / scaled_h}
 
+    def _rendered_frame_native_size(self):
+        """(width, height) in sensor pixels of the frame the preview shows. Taken from the
+        preview's aspect ratio and the crop rectangle's diagonal, which a rotation leaves
+        unchanged.
+        """
+        w, h = self.raw.sizes.width, self.raw.sizes.height
         crop = self._effective_crop_for_render(for_save=False)
-        if crop and crop.get("angle"):
-            return None
         if crop:
-            cw, ch = crop["right"] - crop["left"], crop["bottom"] - crop["top"]
-            left, right = crop["left"] + left * cw, crop["left"] + right * cw
-            top, bottom = crop["top"] + top * ch, crop["top"] + bottom * ch
-
-        return {"left": left, "top": top, "right": right, "bottom": bottom}
+            w, h = (crop["right"] - crop["left"]) * w, (crop["bottom"] - crop["top"]) * h
+        aspect = self._preview_pixmap.width() / self._preview_pixmap.height()
+        height = math.hypot(w, h) / math.hypot(aspect, 1.0)
+        return aspect * height, height
 
     def _schedule_zoom_detail_render(self):
         """Kicks off (or queues) a background high-detail re-render of the currently visible
@@ -6678,7 +6680,7 @@ class DNGForge(QMainWindow):
         if region is None:
             return
 
-        state = (self._capture_edit_state(), region)
+        state = (self._capture_edit_state(), self._crop_editing, region)
         if state == self._last_zoom_detail_state:
             return
         self._last_zoom_detail_state = state
@@ -6712,8 +6714,10 @@ class DNGForge(QMainWindow):
         # non ho zoomato troppo e quei 2000 pixel non ci sono").
         region_w_frac = region["right"] - region["left"]
         region_h_frac = region["bottom"] - region["top"]
-        region_w_px = region_w_frac * self.raw.sizes.width
-        region_h_px = region_h_frac * self.raw.sizes.height
+        frame_w, frame_h = self._rendered_frame_native_size()
+        region_w_px = region_w_frac * frame_w
+        region_h_px = region_h_frac * frame_h
+        self._pending_zoom_detail_frame = copy.deepcopy(self._effective_crop_for_render(for_save=False))
         # Same axis (width or height) for both the pixel count *and* the fraction below —
         # mixing axes (e.g. pixels from width, fraction from height) would compute a
         # full-frame side that doesn't actually deliver target_cap pixels on the axis that
@@ -6737,7 +6741,7 @@ class DNGForge(QMainWindow):
         # remaining approximation here), floored per this method's own docstring and capped
         # at the frame's own true native size (no point requesting more than that).
         proportional_side = target_cap / region_long_frac if region_long_frac > 0 else target_cap
-        frame_native_long = max(self.raw.sizes.width, self.raw.sizes.height)
+        frame_native_long = max(frame_w, frame_h)
         request_side = min(frame_native_long, max(proportional_side, self.ZOOM_DETAIL_MIN_REQUEST_SIDE))
 
         # Local adjustments aren't rendered by Adobe DNG Converter at all (see
@@ -6782,9 +6786,8 @@ class DNGForge(QMainWindow):
             if generation == self._zoom_detail_generation and self.raw is not None:
                 full_pixmap = QPixmap(jpeg_path)
                 region = self._pending_zoom_detail_region
-                rel = self._region_within_effective_crop(region) if not full_pixmap.isNull() else None
-                if rel is not None:
-                    left, top, right, bottom = rel
+                if not full_pixmap.isNull():
+                    left, top, right, bottom = (region[k] for k in ("left", "top", "right", "bottom"))
                     fw, fh = full_pixmap.width(), full_pixmap.height()
                     x0, y0 = max(0, int(left * fw)), max(0, int(top * fh))
                     x1 = min(fw, max(x0 + 1, round(right * fw)))
@@ -6801,6 +6804,7 @@ class DNGForge(QMainWindow):
                             cropped = cropped.scaled(cap, cap, Qt.KeepAspectRatio, Qt.SmoothTransformation)
                         self._zoom_detail_pixmap = cropped
                         self._zoom_detail_region = region
+                        self._zoom_detail_frame = self._pending_zoom_detail_frame
                         self._update_image_label()
                         # User-requested: show the actual rasterized resolution, and flag
                         # when it's capped by native resolution rather than ZOOM_DETAIL_MAX_SIDE
@@ -7579,7 +7583,7 @@ class DNGForge(QMainWindow):
         pixel target means requesting a *larger* full-frame -side, scaled up by how much of
         the frame's area the crop actually keeps.
 
-        Ignores rotation (same scope limit as `_region_within_effective_crop()`/
+        Ignores rotation (same scope limit as 
         `_local_filters_for_render()` elsewhere — a rotated crop's true post-rotation area
         isn't simply width-fraction × height-fraction) — falls back to native resolution in
         that case, same graceful-degradation convention already used for those.
@@ -7986,28 +7990,6 @@ class DNGForge(QMainWindow):
             self.image_label.setPixmap(scaled)
             self.image_label.resize(scaled.size())
 
-    def _region_within_effective_crop(self, region):
-        """Maps `region` (fractions of the *full raw frame*, as returned by
-        _compute_visible_region()) to fractions of the *effective crop's own* frame — i.e.
-        the same frame _preview_pixmap and any zoom-detail full-frame render represent.
-        Inverse of the crop composition _compute_visible_region() itself does. Returns None
-        for a rotated crop/guide (not handled — see that method's own caveat) or a
-        degenerate (zero-area) crop.
-        """
-        crop = self._effective_crop_for_render(for_save=False)
-        if crop and crop.get("angle"):
-            return None
-        if not crop:
-            return region["left"], region["top"], region["right"], region["bottom"]
-        cw, ch = crop["right"] - crop["left"], crop["bottom"] - crop["top"]
-        if cw <= 0 or ch <= 0:
-            return None
-        left = (region["left"] - crop["left"]) / cw
-        right = (region["right"] - crop["left"]) / cw
-        top = (region["top"] - crop["top"]) / ch
-        bottom = (region["bottom"] - crop["top"]) / ch
-        return left, top, right, bottom
-
     def _compose_zoom_detail(self, base_pixmap):
         """Paints self._zoom_detail_pixmap (a higher-resolution render of just the currently
         visible region, see "Zoom detail rendering") on top of the normal scaled preview, at
@@ -8018,10 +8000,11 @@ class DNGForge(QMainWindow):
         Works in `base_pixmap`'s own full (scaled-by-zoom) coordinate space, not the
         viewport's — so this stays correct regardless of the current scroll position.
         """
-        rel = self._region_within_effective_crop(self._zoom_detail_region)
-        if rel is None:
+        # A patch rendered for another crop or rotation would land in the wrong place.
+        if self._zoom_detail_frame != self._effective_crop_for_render(for_save=False):
             return base_pixmap
-        left, top, right, bottom = rel
+        left, top, right, bottom = (
+            self._zoom_detail_region[k] for k in ("left", "top", "right", "bottom"))
 
         bw, bh = base_pixmap.width(), base_pixmap.height()
         x0, y0, x1, y1 = left * bw, top * bh, right * bw, bottom * bh

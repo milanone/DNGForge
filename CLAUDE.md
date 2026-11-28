@@ -101,6 +101,18 @@ sensor). Consequence: a Freeform crop that happens to have a preset's exact prop
 from disk as that preset. `_sync_crop_aspect_ui()` sets both the combo and the drag lock. Checked
 for every preset on 12 and 24 MP files: switching photos and back, and save then reopen.
 
+## Zoom detail with a rotated crop
+
+The visible region is expressed in fractions of the *rendered frame* (crop and straighten applied),
+not of the raw frame: the detail render is that same frame at higher resolution, so no mapping is
+needed and rotation works. Before, `_compute_visible_region()` returned None for a rotated crop and
+the preview was only enlarged. This supersedes the mapping through `_region_within_effective_crop()`
+(removed) described under "Zoom detail rendering". Native size of the frame:
+`_rendered_frame_native_size()` (preview aspect + crop diagonal). A patch is drawn only while the
+effective crop is the one it was rendered for. Checked at 400% on a D90 file with no crop, crop,
+3 degrees, -5 and 12 degrees with crop: patch within 1 preview pixel of the area it covers. Still
+not handled: radial/graduated filters and spot removal are not composited with a rotated crop.
+
 ## Slider arrow keys
 
 `NoWheelSlider.keyPressEvent()`: Left/Right move by `fine_step`, Down/Up by `coarse_step` (in
