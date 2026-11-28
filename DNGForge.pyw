@@ -1503,6 +1503,8 @@ class FilmstripWidget(QWidget):
     # "Elimina foto…" — this widget never touches the disk itself, DNGForge owns the actual
     # confirmation dialog and send2trash() call (see _delete_photo_from_filmstrip())
 
+    photoSaveRequested = Signal(str)  # right-click "Save DNG"
+
     THUMB_SIZE = 90
 
     # Status badge colors — green for "saved with edits, nothing pending", red for "has
@@ -1571,8 +1573,13 @@ class FilmstripWidget(QWidget):
         photoActivated above); this is purely additive, the standard convention for a
         context menu rather than repurposing the primary click."""
         menu = QMenu(self)
+        save_action = menu.addAction("Save DNG")
+        menu.addSeparator()  # away from Delete, a slip of the mouse apart otherwise
         delete_action = menu.addAction("Delete Photo…")
-        if menu.exec(btn.mapToGlobal(pos)) == delete_action:
+        chosen = menu.exec(btn.mapToGlobal(pos))
+        if chosen == save_action:
+            self.photoSaveRequested.emit(path)
+        elif chosen == delete_action:
             self.photoDeleteRequested.emit(path)
 
     def remove_photo(self, path):
@@ -3896,7 +3903,7 @@ class DNGForge(QMainWindow):
         open_folder_action.setShortcut("Ctrl+Shift+O")
         open_folder_action.triggered.connect(self.open_folder)
 
-        save_action = QAction("Save", self)
+        save_action = QAction("Save DNG", self)
         save_action.setShortcut("Ctrl+S")
         save_action.triggered.connect(self.save_to_dng)
 
@@ -4085,10 +4092,17 @@ class DNGForge(QMainWindow):
             "Opens the batch NEF/DNG converter in its own window, starting in the current folder"
         )
         self.batch_converter_btn.clicked.connect(self.open_batch_converter)
+        # The same Save as at the bottom of the panel, here without having to scroll to it.
+        self.save_top_btn = QPushButton("Save DNG")
+        self.save_top_btn.setToolTip("Writes the edits and the new preview into the DNG (Ctrl+S)")
+        self.save_top_btn.clicked.connect(self.save_to_dng)
+        top_row = QHBoxLayout()
+        top_row.addWidget(self.save_top_btn)
+        top_row.addWidget(self.batch_converter_btn)
         side_panel = QWidget()
         side_layout = QVBoxLayout(side_panel)
         side_layout.setContentsMargins(0, 0, 0, 0)
-        side_layout.addWidget(self.batch_converter_btn)
+        side_layout.addLayout(top_row)
         side_layout.addWidget(controls_scroll)
 
         splitter = QSplitter()
@@ -4110,6 +4124,7 @@ class DNGForge(QMainWindow):
         self.filmstrip = FilmstripWidget()
         self.filmstrip.photoActivated.connect(self.load_dng)
         self.filmstrip.photoDeleteRequested.connect(self._delete_photo_from_filmstrip)
+        self.filmstrip.photoSaveRequested.connect(self._save_photo_from_filmstrip)
         central_layout.addWidget(self.filmstrip)
 
         self.setCentralWidget(central)
@@ -4703,7 +4718,7 @@ class DNGForge(QMainWindow):
         buttons_row = QHBoxLayout()
         reset_btn = QPushButton("Reset")
         reset_btn.clicked.connect(self.reset_controls)
-        save_btn = QPushButton("Save")
+        save_btn = QPushButton("Save DNG")
         save_btn.clicked.connect(self.save_to_dng)
         buttons_row.addWidget(reset_btn)
         buttons_row.addWidget(save_btn)
@@ -7183,6 +7198,20 @@ class DNGForge(QMainWindow):
         self.reset_controls()
         self._set_zoom_level(None)
         self.setWindowTitle("DNGForge")
+
+    def _save_photo_from_filmstrip(self, path):
+        """Right-click → Save DNG saves the clicked photo. Rendering and writing work on the
+        open photo only, so another one is opened, saved, and the previous one brought back.
+        """
+        previous = self.raw_path
+        if path != previous:
+            self.load_dng(path)
+            if self.raw_path != path:  # refused or not loaded: saving now would hit the wrong file
+                return
+        saved = self.save_to_dng()
+        if saved and previous is not None and previous != path:  # on failure, stay on it
+            self.load_dng(previous)
+            self.statusBar().showMessage(f"Saved to {os.path.basename(path)}", 5000)
 
     def _delete_photo_from_filmstrip(self, path):
         """Right-click → 'Elimina foto…' on a filmstrip thumbnail (FilmstripWidget's own
