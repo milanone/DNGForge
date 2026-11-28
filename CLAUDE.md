@@ -63,6 +63,22 @@ instance of the app actually displays was translated.
 `showMessage()`/`QMessageBox`/`setToolTip()` call for this file's own phrasing conventions before
 inventing new wording from scratch.
 
+## Batch RAW converter launcher
+
+`open_batch_converter()` (button above the control panel, and File → Batch RAW Converter…) starts
+`dng_converter_gui.pyw` with `subprocess.Popen([sys.executable, script], cwd=folder)`. A separate
+process on purpose: the converter is a Tk program with its own event loop, and closing DNGForge
+must not cut a running batch short. The folder is handed over as the working directory, which is
+what the converter already uses as its initial source folder, so the converter needed no change.
+`folder` is the open photo's, else `self._last_folder` (set by `open_folder()`), else the home
+directory. Tried with real clicks (button and menu) with a photo open; the no-photo fallbacks have
+not been tried. The main window itself opens DNG files only.
+
+**Non-DNG files are refused in `load_dng()`** (extension check, case-insensitive), the one point
+every way of opening goes through. Without it a NEF passed as argument, or picked through the former
+"All files" filter, was read by rawpy and `save_to_dng()` would have rewritten the original raw in
+place. Tried with a copy of the D90 NEF as argument: warning shown, file hash unchanged.
+
 ## Architecture
 
 Single file (`DNGForge.pyw`), one main class: `DNGForge(QMainWindow)`.

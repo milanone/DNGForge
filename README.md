@@ -37,6 +37,9 @@ pythonw DNGForge.pyw [file.dng]
 
 The (optional) argument loads a DNG on startup.
 
+Only `.dng` files can be opened: saving rewrites the opened file in place, so camera raw files
+(NEF, ...) are refused and are to be converted to DNG first (see the batch converter below).
+
 ## Main features
 
 - White balance: color picker on the raw sensor data, presets, colorimetric temperature/tint
@@ -75,8 +78,11 @@ preview into every legacy preview slot a DNG can have.
 
 A separate, standalone GUI for batch-converting a folder of NEF/DNG files — the step that
 typically comes *before* editing in DNGForge itself (e.g. converting a card full of NEFs to DNG,
-or producing delivery JPEGs from already-edited DNGs). Not integrated into `DNGForge.pyw`'s own
-window; run independently.
+or producing delivery JPEGs from already-edited DNGs). It opens in its own window, either from
+DNGForge (**Batch RAW Converter…**, the button above the control panel or the File menu entry) or
+on its own. Started from DNGForge, its source folder is that of the open photo, otherwise the last
+folder opened; **Cerca raw** lists the files there. The converter's own interface is in Italian.
+DNG output goes into a subfolder, to be opened separately with **Open Folder…**.
 
 Output options:
 - **JPG** — extracts the embedded preview (via `exiftool`) and optionally resizes/recompresses it

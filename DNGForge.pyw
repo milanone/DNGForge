@@ -3574,6 +3574,7 @@ class DNGForge(QMainWindow):
         # a file's own entry before reloading it — see that method — so an explicit revert
         # can't be silently undone by this cache handing the discarded state right back.
         self._session_edit_cache = {}
+        self._last_folder = None  # last Open Folder… choice, for open_batch_converter()
         # Filmstrip status badges (FilmstripWidget.set_status()) — whether each photo in the
         # current gallery already carries saved -XMP-crs:* edit tags on disk, keyed by path.
         # Populated by the folder-wide scan (ThumbnailScanThread.saved_status_ready) and kept
@@ -3693,6 +3694,9 @@ class DNGForge(QMainWindow):
         export_action.setShortcut("Ctrl+E")
         export_action.triggered.connect(self.export_preview_jpeg)
 
+        batch_converter_action = QAction("Batch RAW Converter…", self)
+        batch_converter_action.triggered.connect(self.open_batch_converter)
+
         # Close the currently open photo without quitting the app (distinct from Esci below)
         # — user-requested ("nel menu file vorrei un close (della foto) e un exit"), see
         # close_photo()'s own docstring.
@@ -3712,6 +3716,8 @@ class DNGForge(QMainWindow):
         file_menu.addAction(open_folder_action)
         file_menu.addAction(save_action)
         file_menu.addAction(export_action)
+        file_menu.addSeparator()
+        file_menu.addAction(batch_converter_action)
         file_menu.addSeparator()
         file_menu.addAction(revert_action)
         file_menu.addAction(close_photo_action)
@@ -3860,9 +3866,21 @@ class DNGForge(QMainWindow):
         controls_scroll.setWidget(controls)
         controls_scroll.setFixedWidth(340)
 
+        # Outside the scroll area so the button stays visible whatever section is scrolled to.
+        self.batch_converter_btn = QPushButton("Batch RAW Converter…")
+        self.batch_converter_btn.setToolTip(
+            "Opens the batch NEF/DNG converter in its own window, starting in the current folder"
+        )
+        self.batch_converter_btn.clicked.connect(self.open_batch_converter)
+        side_panel = QWidget()
+        side_layout = QVBoxLayout(side_panel)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.addWidget(self.batch_converter_btn)
+        side_layout.addWidget(controls_scroll)
+
         splitter = QSplitter()
         splitter.addWidget(image_container)
-        splitter.addWidget(controls_scroll)
+        splitter.addWidget(side_panel)
         splitter.setStretchFactor(0, 1)
         splitter.setStretchFactor(1, 0)
 
@@ -5207,7 +5225,7 @@ class DNGForge(QMainWindow):
     # ---- File I/O ----
 
     def open_dng(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open DNG", "", "DNG files (*.dng);;All files (*.*)")
+        path, _ = QFileDialog.getOpenFileName(self, "Open DNG", "", "DNG files (*.dng)")
         if path:
             # Qt's own file dialogs always return forward-slash paths, even on Windows — left
             # as-is, later mixing with a backslash-joined path (see open_folder()'s own comment
@@ -5215,6 +5233,26 @@ class DNGForge(QMainWindow):
             # send2trash's use of the \\?\ long-path prefix (see "Delete photo from disk" in
             # CLAUDE.md for the confirmed crash this caused). Normalize once, right at the source.
             self.load_dng(os.path.normpath(path))
+
+    def open_batch_converter(self):
+        """Starts dng_converter_gui.pyw as an independent process: it is a Tk program with its
+        own event loop, and closing DNGForge must not cut a running batch short. It takes its
+        source folder from the working directory, so that is how the folder is handed over.
+        """
+        script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dng_converter_gui.pyw")
+        if not os.path.isfile(script):
+            QMessageBox.warning(self, "Batch RAW Converter", f"File not found:\n{script}")
+            return
+        if self.raw_path:
+            folder = os.path.dirname(os.path.abspath(self.raw_path))
+        else:
+            folder = self._last_folder or os.path.expanduser("~")
+        try:
+            subprocess.Popen([sys.executable, script], cwd=folder)
+        except OSError as e:
+            QMessageBox.critical(self, "Batch RAW Converter", str(e))
+            return
+        self.statusBar().showMessage(f"Batch RAW Converter started in {folder}")
 
     def open_folder(self):
         """File → Open Folder… (Ctrl+Shift+O): scans a folder for .dng files and populates
@@ -5232,6 +5270,7 @@ class DNGForge(QMainWindow):
         # CLAUDE.md). Normalizing here, once, means every path derived from `folder` (self.paths,
         # every dict this app keys by path) is a clean, consistent Windows path from the start.
         folder = os.path.normpath(folder)
+        self._last_folder = folder
         try:
             names = os.listdir(folder)
         except OSError as e:
@@ -5330,6 +5369,17 @@ class DNGForge(QMainWindow):
     def load_dng(self, path):
         if not self._dngconv_path:
             self._show_dngconv_missing_error()
+            return
+
+        # Save rewrites the opened file in place, so a camera raw (NEF, ...) must never get this
+        # far: rawpy would read it happily and exiftool would then modify the only original.
+        # Checked here because every way of opening (dialog, argument, filmstrip) ends up here.
+        if os.path.splitext(path)[1].lower() != ".dng":
+            QMessageBox.warning(
+                self, "Not a DNG File",
+                f"{os.path.basename(path)} cannot be opened: only DNG files are supported.\n\n"
+                "Camera raw files can be converted to DNG with Batch RAW Converter."
+            )
             return
 
         # Session edit cache (user-requested, "quando lavoro con una cartella di file... così
