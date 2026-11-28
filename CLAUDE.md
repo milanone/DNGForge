@@ -81,6 +81,25 @@ every way of opening goes through. Without it a NEF passed as argument, or picke
 "All files" filter, was read by rawpy and `save_to_dng()` would have rewritten the original raw in
 place. Tried with a copy of the D90 NEF as argument: warning shown, file hash unchanged.
 
+## Preview cache (`PreviewCache`)
+
+Per photo, for the last 50 viewed: the working copy's temp directory, the preview JPEG as Adobe
+wrote it, its histogram and the edit state it was rendered for (`(_capture_edit_state(),
+_crop_editing)`, the same key `_schedule_dngconv_render()` already deduplicates on). On a hit no
+conversion runs. `load_dng()` sets `_work_dng_path` from the cache only after the controls are
+restored. Entries are checked against file size and mtime; `save_to_dng()` restores the shooting
+date as mtime, so it calls `restamp()` itself. `zoom_source.dng` is removed when leaving a photo
+(too big to keep per photo).
+
+Work copy and zoom source threads can finish after another photo has been opened: their `ready`
+slots ignore a path outside the current `_work_dng_dir`. Without this the old photo's copy could
+be rendered, and cached, as the new one.
+
+Tried by driving the real window on copies of the D90 and D7200 samples: going back to a photo took
+about 1.4 s against 3.3 s without the cache (what is left is reading the file's tags), including with
+an unsaved edit and after a save; a file touched from outside was rendered again; temp directories
+were gone after closing. Eviction past 50 photos has not been exercised in the application.
+
 ## Architecture
 
 Single file (`DNGForge.pyw`), one main class: `DNGForge(QMainWindow)`.

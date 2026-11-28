@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import threading
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -2949,6 +2950,64 @@ class ThumbnailScanThread(QThread):
             self.finished_scan.emit(self.generation)
 
 
+def _file_stamp(path):
+    """Size and modification time, to tell that a file changed behind the preview cache's back."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+class PreviewCache:
+    """Last rendered preview of the most recently viewed photos, so that going back and forth
+    in the filmstrip does not run Adobe DNG Converter again. Per photo: the working copy's
+    temp directory, the preview JPEG as Adobe wrote it, its histogram, and the edit state it
+    was rendered for. Lives as long as the session.
+
+    The file stamp only catches changes made elsewhere: save_to_dng() restores the shooting
+    date as modification time, so after a save the caller calls restamp() explicitly.
+    """
+
+    MAX_PHOTOS = 50
+
+    def __init__(self):
+        self._entries = OrderedDict()
+
+    def get(self, path):
+        entry = self._entries.get(path)
+        if entry is None:
+            return None
+        if entry["stamp"] != _file_stamp(path) or not os.path.isfile(
+                os.path.join(entry["work_dir"], "work.dng")):
+            del self._entries[path]
+            return None
+        self._entries.move_to_end(path)
+        return entry
+
+    def put(self, path, stamp, work_dir, state, jpeg, histogram):
+        """Returns the working directories no longer referenced, for the caller to delete."""
+        dropped = []
+        old = self._entries.pop(path, None)
+        if old is not None and old["work_dir"] != work_dir:
+            dropped.append(old["work_dir"])
+        self._entries[path] = {"stamp": stamp, "work_dir": work_dir, "state": state,
+                               "jpeg": jpeg, "histogram": histogram}
+        while len(self._entries) > self.MAX_PHOTOS:
+            dropped.append(self._entries.popitem(last=False)[1]["work_dir"])
+        return dropped
+
+    def restamp(self, path):
+        if path in self._entries:
+            self._entries[path]["stamp"] = _file_stamp(path)
+
+    def drop(self, path):
+        self._entries.pop(path, None)
+
+    def work_dirs(self):
+        return [entry["work_dir"] for entry in self._entries.values()]
+
+
 class DngConverterWorkCopyThread(QThread):
     """Background job: create a downscaled, already-demosaiced DNG copy of the original
     file, used as the fast-to-reconvert input for DngConverterRenderThread — same
@@ -3551,6 +3610,9 @@ class DNGForge(QMainWindow):
         self._old_work_dirs = []  # work-copy temp dirs from previous files, swept up on close
         # (not deleted immediately on file switch — a background thread may still be
         # using one; safe to just let them accumulate for one session and clean up on exit)
+        self._preview_cache = PreviewCache()
+        self._work_stamp = None          # _file_stamp() of the open file, for the cache
+        self._dngconv_thread_state = None  # edit state the render in flight was started for
 
         # "Default preview" toggle (zoom toolbar, next to the ⓘ XMP/EXIF/Metadata buttons) —
         # see _toggle_default_preview()/_start_default_preview_render(). A pure display swap:
@@ -5472,8 +5534,10 @@ class DNGForge(QMainWindow):
             # for this same file earlier in this session — see load_dng()'s own top-of-
             # function comment for why this exists and revert_to_saved() for the one path
             # that deliberately bypasses it
+        if self._preview_cache.get(path) is not None and self._work_dng_dir is not None:
+            self._work_dng_path = os.path.join(self._work_dng_dir, "work.dng")
         self._render_preview()
-        colorimetry = "real DNG colorimetry" if self.camera_profile else "approximate colorimetry (ColorMatrix not available)"
+        colorimetry ="real DNG colorimetry" if self.camera_profile else "approximate colorimetry (ColorMatrix not available)"
         restored_bits = []
         if xmp_state:
             restored_bits.append("editing")
@@ -6004,9 +6068,21 @@ class DNGForge(QMainWindow):
             self.default_preview_btn.setChecked(False)
             self.default_preview_btn.blockSignals(False)
         if self._work_dng_dir is not None:
+            # The directory may stay cached; the full-resolution zoom source is too big to keep.
+            try:
+                os.remove(os.path.join(self._work_dng_dir, "zoom_source.dng"))
+            except OSError:
+                pass
             self._old_work_dirs.append(self._work_dng_dir)
             self._work_dng_dir = None
         if not self._dngconv_path:
+            return
+        self._work_stamp = _file_stamp(path)
+        cached = self._preview_cache.get(path)
+        if cached is not None:
+            # No conversion needed. self._work_dng_path is set by load_dng() only once the
+            # controls hold this file's state, so nothing renders from a half-restored panel.
+            self._work_dng_dir = cached["work_dir"]
             return
         work_dir = tempfile.mkdtemp(prefix="dngforge_work_")
         self._work_dng_dir = work_dir
@@ -6018,6 +6094,10 @@ class DNGForge(QMainWindow):
         self._workcopy_thread.start()
 
     def _on_workcopy_ready(self, work_dng_path):
+        # A conversion started for a photo already left behind can finish late: taking it
+        # would render the wrong picture (and cache it under the current file's name).
+        if os.path.dirname(work_dng_path) != self._work_dng_dir:
+            return
         self._workcopy_thread = None
         self._work_dng_path = work_dng_path
         self._schedule_dngconv_render()  # the file may already have settled edits by now
@@ -6043,6 +6123,9 @@ class DNGForge(QMainWindow):
 
     def _on_zoom_source_ready(self, path):
         self._zoom_source_thread = None
+        if os.path.dirname(path) != self._work_dng_dir:  # same late arrival as the work copy
+            self._schedule_zoom_detail_render()
+            return
         self._zoom_source_path = path
         self._schedule_zoom_detail_render()  # the viewport may have moved on while this built
 
@@ -6091,6 +6174,15 @@ class DNGForge(QMainWindow):
         if state == self._last_dngconv_state:
             return
         self._last_dngconv_state = state
+        cached = self._preview_cache.get(self.raw_path)
+        if cached is not None and cached["state"] == state and cached["work_dir"] == self._work_dng_dir:
+            self._dngconv_generation += 1  # a render still in flight is now outdated
+            self._dngconv_pending = False
+            pixmap = QPixmap()
+            pixmap.loadFromData(cached["jpeg"])
+            self._show_preview(pixmap, cached["histogram"])
+            self.statusBar().showMessage("Preview from cache", 3000)
+            return
         if self._dngconv_thread is not None:
             # One in flight already — remember to re-render with the *latest* state once
             # it finishes, rather than piling up multiple Adobe DNG Converter processes.
@@ -6102,6 +6194,7 @@ class DNGForge(QMainWindow):
         self._dngconv_pending = False
         self._dngconv_generation += 1
         generation = self._dngconv_generation
+        self._dngconv_thread_state = (self._capture_edit_state(), self._crop_editing)
 
         # Local adjustments (radial/graduated/spot) aren't rendered by Adobe DNG Converter
         # at all (see LocalAdjustmentRenderThread's own docstring) — when any are active,
@@ -6148,9 +6241,14 @@ class DNGForge(QMainWindow):
             if generation == self._dngconv_generation and self.raw is not None:
                 pixmap = QPixmap(jpeg_path)
                 if not pixmap.isNull():
-                    self._preview_pixmap = pixmap
-                    self._update_image_label()
-                    self.histogram_widget.set_data(compute_rgb_histogram(jpeg_path))
+                    histogram = compute_rgb_histogram(jpeg_path)
+                    self._show_preview(pixmap, histogram)
+                    with open(jpeg_path, "rb") as f:
+                        jpeg = f.read()
+                    for d in self._preview_cache.put(self.raw_path, self._work_stamp,
+                                                     self._work_dng_dir, self._dngconv_thread_state,
+                                                     jpeg, histogram):
+                        shutil.rmtree(d, ignore_errors=True)
                     self.statusBar().showMessage("Adobe DNG Converter preview updated", 3000)
         finally:
             if os.path.exists(jpeg_path):
@@ -6164,6 +6262,11 @@ class DNGForge(QMainWindow):
                 # already calls _sync_spinner() itself, so the plain call below just
                 # confirms the (unchanged) still-active state
             self._sync_spinner()
+
+    def _show_preview(self, pixmap, histogram):
+        self._preview_pixmap = pixmap
+        self._update_image_label()
+        self.histogram_widget.set_data(histogram)
 
     def _on_dngconv_render_failed(self, generation):
         self._dngconv_thread = None
@@ -6939,6 +7042,7 @@ class DNGForge(QMainWindow):
             QMessageBox.critical(self, "Delete Failed", str(e))
             return
         self._session_edit_cache.pop(path, None)
+        self._preview_cache.drop(path)
         self._folder_saved_edit_status.pop(path, None)
         self.filmstrip.remove_photo(path)
         self.statusBar().showMessage(f"'{os.path.basename(path)}' moved to the Recycle Bin")
@@ -7415,6 +7519,9 @@ class DNGForge(QMainWindow):
             args += ["-overwrite_original", path]
 
             _persistent_exiftool_execute(self.exiftool_path, *args)
+            # The cached preview still shows what was just saved; only the file's stamp moved.
+            self._work_stamp = _file_stamp(path)
+            self._preview_cache.restamp(path)
 
             self.statusBar().showMessage(
                 f"Saved to {os.path.basename(path)} ({time.time() - t0:.1f}s) — "
@@ -7840,7 +7947,7 @@ class DNGForge(QMainWindow):
             self.raw.close()
         if self._work_dng_dir is not None:
             self._old_work_dirs.append(self._work_dng_dir)
-        for d in self._old_work_dirs:
+        for d in self._old_work_dirs + self._preview_cache.work_dirs():
             shutil.rmtree(d, ignore_errors=True)
         for d in self._thumbnail_scan_dirs.values():  # any gallery scan still in flight
             shutil.rmtree(d, ignore_errors=True)

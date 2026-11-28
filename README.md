@@ -60,6 +60,9 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
 - EXIF metadata panel, filmstrip gallery to browse a folder, with a green/red dot on each
   thumbnail showing whether it's saved with edits or has changes still pending, and a
   right-click "Delete" that moves the file to the Recycle Bin
+- Preview cache: going back to one of the last 50 photos viewed shows its preview without running
+  Adobe DNG Converter again (it is rendered anew if the settings or the file have changed); the
+  cache lasts as long as the session
 - Copy/paste settings between photos
 - RGB histogram
 
