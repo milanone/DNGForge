@@ -2739,6 +2739,15 @@ SAVE_JPGFROMRAW_TARGET_MP = 12  # user-requested cap for the *full-resolution* J
 # viene").
 
 
+def _ifd0_is_jpeg(exiftool_path: str, path: str) -> bool:
+    """Whether IFD0 of this DNG holds a JPEG (TIFF compression 7) rather than raw RGB strips."""
+    result = subprocess.run(
+        [exiftool_path, "-n", "-s3", "-IFD0:Compression", path],
+        capture_output=True, text=True, timeout=60, creationflags=_NO_WINDOW_FLAGS,
+    )
+    return result.stdout.strip() == "7"
+
+
 def _prepare_save_preview_jpegs(jpeg_path: str, out_dir: str):
     """save_to_dng()-only post-process of the already-rendered full-resolution JPEG: (1)
     re-encodes it in place at SAVE_PREVIEW_QUALITY (this app's own historical Save quality,
@@ -7508,10 +7517,6 @@ class DNGForge(QMainWindow):
                 # JpgFromRaw before/after a save: byte-identical without this line. See
                 # CLAUDE.md "Save" section for the full before/after verification.
                 "-JpgFromRaw<=" + jpeg_path,
-                "-tagsfromfile", jpeg_path,
-                "-ifd0:imagewidth<imagewidth",
-                "-ifd0:imageheight<imageheight",
-                "-ifd0:rowsperstrip<imageheight",
                 # Stamp this app's own identity into the two flat, ordinarily-writable
                 # software-identity tags (unlike EXIF:PreviewApplicationName/
                 # PreviewSettingsDigest/PreviewDateTime, which exiftool refuses to write at
@@ -7522,6 +7527,17 @@ class DNGForge(QMainWindow):
                 f"-EXIF:Software={APP_SOFTWARE_NAME}",
                 f"-XMP-xmp:CreatorTool={APP_SOFTWARE_NAME}",
             ]
+            # IFD0 takes the preview's dimensions only when it holds a JPEG preview itself. In a
+            # lossless DNG fresh from Adobe DNG Converter it is an uncompressed RGB thumbnail:
+            # changing its size no longer matches its strip data and exiftool refuses the whole
+            # write ("Undersized IFD0 StripByteCounts", exit status 1).
+            if _ifd0_is_jpeg(self.exiftool_path, path):
+                args += [
+                    "-tagsfromfile", jpeg_path,
+                    "-ifd0:imagewidth<imagewidth",
+                    "-ifd0:imageheight<imageheight",
+                    "-ifd0:rowsperstrip<imageheight",
+                ]
             # Reuse the exact xmp_args already rendered above (not a fresh
             # _build_all_edit_xmp_args() call) so the tags recorded on the original are
             # guaranteed to match what was actually rendered into the embedded preview.

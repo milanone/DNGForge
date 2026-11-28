@@ -70,6 +70,9 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
 
 ## Save output
 
+In lossless DNGs the tiny uncompressed thumbnail in the first image directory keeps showing the
+photo as converted; the previews are updated.
+
 The embedded preview is capped at 12 megapixels by default — large enough for full-screen
 viewing and most prints, and crop-aware (a crop keeps native resolution up to that cap rather
 than being additionally downscaled, but is never upscaled past what the sensor actually

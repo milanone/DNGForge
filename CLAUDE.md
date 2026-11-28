@@ -81,6 +81,17 @@ every way of opening goes through. Without it a NEF passed as argument, or picke
 "All files" filter, was read by rawpy and `save_to_dng()` would have rewritten the original raw in
 place. Tried with a copy of the D90 NEF as argument: warning shown, file hash unchanged.
 
+## Save and the IFD0 thumbnail of lossless DNGs
+
+In a lossless DNG straight from Adobe DNG Converter, IFD0 is an uncompressed 256 px RGB thumbnail;
+in the lossy files used until then it is a JPEG preview. `save_to_dng()` wrote the full preview
+dimensions into IFD0 in every case, and exiftool refused the whole write on lossless files
+("Undersized IFD0 StripByteCounts", shown as "execute returned a non-zero exit status: 1"; the
+file was left untouched). The IFD0 dimensions are now written only when `_ifd0_is_jpeg()`. The
+uncompressed thumbnail of lossless files is therefore not updated with the edits. Checked on copies
+of two D7200-size lossless DNGs and one lossy: save, reopen, save again, raw data unchanged,
+`exiftool -validate` OK.
+
 ## Slider arrow keys
 
 `NoWheelSlider.keyPressEvent()`: Left/Right move by `fine_step`, Down/Up by `coarse_step` (in
