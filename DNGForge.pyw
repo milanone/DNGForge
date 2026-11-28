@@ -1303,9 +1303,18 @@ class NoWheelSlider(QSlider):
 
     fine_step = 1
     coarse_step = 10
+    focusChanged = Signal(bool)
 
     def wheelEvent(self, event):
         event.ignore()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self.focusChanged.emit(True)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self.focusChanged.emit(False)
 
     def keyPressEvent(self, event):
         steps = {
@@ -1317,6 +1326,29 @@ class NoWheelSlider(QSlider):
             event.accept()
         else:
             super().keyPressEvent(event)
+
+
+class SliderNameLabel(QLabel):
+    """A slider's name. Clicking it gives the slider the keyboard without touching its value
+    (a click on the slider itself, even on the handle, easily moves it a little and starts a
+    render). The name of the slider holding the keyboard is marked, however it got it.
+    """
+
+    def __init__(self, text, slider):
+        super().__init__(text)
+        self._slider = slider
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click to adjust with the arrow keys")
+        slider.focusChanged.connect(self._mark)
+
+    def _mark(self, active):
+        # Colour and underline, not bold: bold would change the width and shift the slider.
+        self.setStyleSheet("color: #c62828; text-decoration: underline;" if active else "")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton and self._slider.isEnabled():
+            self._slider.setFocus(Qt.MouseFocusReason)
+        event.accept()
 
 
 class NoWheelComboBox(QComboBox):
@@ -1433,7 +1465,8 @@ class Slider(QWidget):
 
         row = QHBoxLayout(self)
         row.setContentsMargins(0, 0, 0, 0)
-        row.addWidget(QLabel(label), 1)
+        self.name_label = SliderNameLabel(label, self.slider)
+        row.addWidget(self.name_label, 1)
         row.addWidget(self.slider, 4)
         row.addWidget(self.value_label)
 

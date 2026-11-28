@@ -69,7 +69,8 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
 - **Save DNG** from the File menu (Ctrl+S), from the button above the control panel, or by
   right-clicking a filmstrip thumbnail (saves that photo, then returns to the open one)
 - Enter applies the crop being edited (in a number field it only confirms the typed value)
-- Sliders from the keyboard: Left/Right make fine steps, Down/Up coarse ones (Exposure 0.05 and
+- Sliders from the keyboard: clicking a slider's name selects it without changing its value (the
+  name turns red and underlined). Left/Right make fine steps, Down/Up coarse ones (Exposure 0.05 and
   0.5 EV, Temperature 10 and 100 K, Radius 0.1 and 0.5, every other slider 1 and 10)
 - Copy/paste settings between photos
 - RGB histogram
