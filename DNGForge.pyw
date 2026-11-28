@@ -3894,7 +3894,11 @@ class DNGForge(QMainWindow):
 
         if not self._dngconv_path:
             self._show_dngconv_missing_error()
-        elif len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
+            return
+        # The filmstrip of the folder DNGForge was pointed at, without Open Folder. Before
+        # loading a file given as argument, so that its thumbnail is marked as the current one.
+        self._show_folder(self._work_folder)
+        if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
             self.load_dng(sys.argv[1])
 
     def _show_dngconv_missing_error(self):
@@ -5530,15 +5534,18 @@ class DNGForge(QMainWindow):
         self.statusBar().showMessage(f"Batch RAW Converter started in {folder}")
 
     def open_folder(self):
-        """File → Open Folder… (Ctrl+Shift+O): scans a folder for .dng files and populates
-        the filmstrip (FilmstripWidget) — a disposable, per-session gallery, not a persistent
-        catalog (see that class's own docstring for why). Thumbnails themselves are filled in
-        asynchronously by ThumbnailScanThread so a folder with many files doesn't freeze the UI
-        while exiftool works through it.
-        """
+        """File → Open Folder… (Ctrl+Shift+O)."""
         folder = QFileDialog.getExistingDirectory(self, "Open Folder")
-        if not folder:
-            return
+        if folder:
+            self._show_folder(folder)
+
+    def _show_folder(self, folder):
+        """Scans a folder for .dng files and populates the filmstrip (FilmstripWidget) — a
+        disposable, per-session gallery, not a persistent catalog (see that class's own
+        docstring for why). Thumbnails themselves are filled in asynchronously by
+        ThumbnailScanThread so a folder with many files doesn't freeze the UI while exiftool
+        works through it.
+        """
         # Same normalization as open_dng() — Qt returns "C:/Users/.../folder", which os.path.join()
         # would then mix with backslash-joined filenames below, producing mixed-separator paths
         # that break send2trash()'s Windows long-path handling (see "Delete photo from disk" in

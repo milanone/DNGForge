@@ -35,7 +35,9 @@ tools only, the app composites pixels locally (OpenCV/Pillow) on top of Adobe's 
 pythonw DNGForge.pyw [file.dng]
 ```
 
-The (optional) argument loads a DNG on startup.
+The (optional) argument loads a DNG on startup; it can also be a folder. At startup the filmstrip
+shows the DNG files of that folder, of the given file's folder, or else of the working directory
+(e.g. a file manager's current folder).
 
 Only `.dng` files can be opened: saving rewrites the opened file in place, so camera raw files
 (NEF, ...) are refused and are to be converted to DNG first (see the batch converter below).
