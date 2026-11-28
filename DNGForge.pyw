@@ -3875,6 +3875,18 @@ class DNGForge(QMainWindow):
 
     # ---- UI ----
 
+    def keyPressEvent(self, event):
+        """Enter applies the crop being edited, like clicking Crop again. Keys reach the window
+        only when the focused widget did not take them; a number field passes Enter on after
+        committing its value, so there Enter must stop at the value.
+        """
+        if (event.key() in (Qt.Key_Return, Qt.Key_Enter) and self._crop_editing
+                and not isinstance(QApplication.focusWidget(), QLineEdit)):
+            self.crop_enable_btn.click()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     def _build_menu(self):
         open_action = QAction("Open DNG…", self)
         open_action.setShortcut("Ctrl+O")
