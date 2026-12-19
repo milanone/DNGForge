@@ -224,7 +224,8 @@ def exposure_summary(metadata: dict) -> str:
 
     shutter, aperture, iso = value("Exposure Time"), value("Aperture"), value("ISO")
     flash = value("Flash").lower()
-    fired = "fired" in flash and "not fire" not in flash
+    # exiftool does not always say "Fired": "On, Return detected" is a flash that went off.
+    fired = "did not fire" not in flash and ("fired" in flash or flash.startswith("on,"))
     return "   \u00b7   ".join((
         f"{shutter} s" if shutter else "\u2014 s",
         aperture or "f/\u2014",
