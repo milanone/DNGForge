@@ -3552,6 +3552,27 @@ then saved — confirmed the cache entry was gone immediately after the save, an
 *same* path again afterward correctly showed 1.2 sourced from the file's real, freshly-saved XMP,
 not a stale pre-save cache entry.
 
+## Rotation by quarter turns, Save All, shooting data
+
+Rotation is `IFD0:Orientation` (`self.orientation`, part of the edit state; `_file_orientation` is
+what the file holds). Adobe DNG Converter ignores it for pixels: its preview is identical with the
+tag at 1, 3 or 6. So renders, crop, local adjustments, zoom detail and the preview cache all stay in
+the sensor frame (`_render_key()` drops the key), and only the display turns: `_update_image_label()`
+rotates the finished pixmap, `ImageLabel` paints and hit-tests through `_frame_transform()`, and
+`display_to_sensor()` maps the visible region. Save writes the tag only if it changed; Export copies
+it to the JPEG; Paste Settings keeps the target's own. Mirrored values turn but are not mirrored.
+Portrait files (tag 6 or 8), until now shown sideways, open upright.
+
+`save_all_modified()` opens each red-dot photo of the filmstrip (plus the open one if modified) and
+calls `save_to_dng()`; `_batch_saving` keeps `load_dng()` from starting working copies meanwhile.
+Modified photos outside the open folder have no dot and are not saved.
+
+Tried once on the offscreen platform on copies (D7200, D90, one with tag 6): rotation without a new
+render, click and crop-handle mapping at 90 degrees, zoom detail, Save All on two photos, reopening.
+Not tried: straighten line and radial/graduated handles on a turned photo, mirrored values.
+
+`exposure_info_label` under the histogram: shutter, aperture, ISO, Flash Yes/No (`exposure_summary()`).
+
 ## Reference material
 
 - Reference implementation studied for the embedded-save mechanism: RethinkRAW

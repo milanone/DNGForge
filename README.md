@@ -68,6 +68,10 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
   right-click "Delete" that moves the file to the Recycle Bin
 - Preview cache: going back to one of the last 50 photos viewed shows its preview without running
   Adobe DNG Converter again (it is rendered anew if the settings or the file have changed)
+- Rotation by 90° left or right (Ctrl+[ and Ctrl+]) or by 180°, stored as the DNG's orientation
+  tag, as Lightroom does: no pixel is touched. Photos shot in portrait open upright
+- **Save All** (button, Ctrl+Shift+S or the thumbnail's right-click menu) saves every photo with
+  unsaved changes, the ones with a red dot
 - **Save DNG** from the File menu (Ctrl+S), from the button above the control panel, or by
   right-clicking a filmstrip thumbnail (saves that photo, then returns to the open one)
 - Straightening without entering Crop: a Rotation slider, or **Straighten (draw line)** and a drag
@@ -77,7 +81,7 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
   name turns red and underlined). Left/Right make fine steps, Down/Up coarse ones (Exposure 0.05 and
   0.5 EV, Temperature 10 and 100 K, Radius 0.1 and 0.5, every other slider 1 and 10)
 - Copy/paste settings between photos
-- RGB histogram
+- RGB histogram, with shutter time, aperture, ISO and flash (yes/no) below it
 
 ## Save output
 

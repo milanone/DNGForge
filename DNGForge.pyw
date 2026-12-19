@@ -41,10 +41,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QPushButton, QFileDialog, QGroupBox,
     QComboBox, QSplitter, QScrollArea, QSizePolicy, QMessageBox, QCheckBox,
     QRubberBand, QDialog, QPlainTextEdit, QLineEdit, QToolButton, QFrame, QMenu,
+    QProgressDialog,
 )
 from PySide6.QtGui import (
     QPixmap, QAction, QPainter, QPen, QColor, QFont, QDoubleValidator, QIntValidator, QIcon,
-    QPainterPath,
+    QPainterPath, QTransform,
 )
 from PySide6.QtCore import Qt, QTimer, Signal, QPointF, QRectF, QRect, QPoint, QSize, QThread
 
@@ -196,6 +197,40 @@ METADATA_FIELDS = [
     "Focal Length", "Focal Length (35mm)", "Brightness Value", "Exposure Bias",
     "ISO", "Flash", "Exposure Program", "Metering Mode", "Make", "Model", "Lens", "Software",
 ]
+
+# Rotation is the DNG's own EXIF Orientation tag, as in Lightroom: no pixel is touched, and
+# Adobe DNG Converter renders in sensor orientation whatever the tag says, so the turn is
+# applied on screen. Quarter turns clockwise for each value; mirrored ones are not mirrored.
+ORIENTATION_TURNS = {1: 0, 6: 1, 3: 2, 8: 3, 2: 0, 7: 1, 4: 2, 5: 3}
+
+
+def rotate_orientation(orientation: int, turns: int) -> int:
+    """The Orientation value after `turns` further quarter turns clockwise."""
+    cycle = (1, 6, 3, 8) if orientation in (1, 6, 3, 8) else (2, 7, 4, 5)
+    return cycle[(cycle.index(orientation) + turns) % 4]
+
+
+def display_to_sensor(u: float, v: float, turns: int):
+    """Fractions of the picture as shown (turned `turns` quarters clockwise) to fractions of
+    the sensor frame, in which crop, local adjustments and renders are expressed."""
+    return ((u, v), (v, 1.0 - u), (1.0 - u, 1.0 - v), (1.0 - v, u))[turns % 4]
+
+
+def exposure_summary(metadata: dict) -> str:
+    """Shutter time, aperture, ISO and flash on one line, for under the histogram."""
+    def value(key):
+        v = str(metadata.get(key, "")).strip()
+        return "" if v in ("", "\u2014") else v
+
+    shutter, aperture, iso = value("Exposure Time"), value("Aperture"), value("ISO")
+    flash = value("Flash").lower()
+    fired = "fired" in flash and "not fire" not in flash
+    return "   \u00b7   ".join((
+        f"{shutter} s" if shutter else "\u2014 s",
+        aperture or "f/\u2014",
+        f"ISO {iso or '\u2014'}",
+        "Flash: " + ("\u2014" if not flash else "Yes" if fired else "No"),
+    ))
 
 
 # ---------------------------------------------------------------------------
@@ -1031,7 +1066,7 @@ def read_combined_edit_tags(exiftool_path: str, path: str) -> "dict | None":
                    # named-profile data this app actually wrote only shows up under the real
                    # struct name "Look" ({'Name': ..., 'UUID': ..., 'Parameters': {...}}) — see
                    # read_xmp_crs_state()'s own fallback for the read side of this.
-                   "XMP-crs:Look"]
+                   "XMP-crs:Look", "IFD0:Orientation"]
             )
             return et.get_tags([path], tags=requested, params=["-struct"])[0]
     except Exception:
@@ -1110,7 +1145,7 @@ def _sample_linear_neutral(path: str, x_frac: float, y_frac: float, radius: int 
         rgb = raw.postprocess(
             half_size=True, use_camera_wb=False, user_wb=[1.0, 1.0, 1.0, 1.0],
             no_auto_bright=True, output_bps=16, gamma=(1, 1),
-            output_color=rawpy.ColorSpace.raw,
+            output_color=rawpy.ColorSpace.raw, user_flip=0,  # click fractions are sensor ones
         )
     h, w = rgb.shape[:2]
     cx, cy = int(x_frac * w), int(y_frac * h)
@@ -1576,6 +1611,7 @@ class FilmstripWidget(QWidget):
     # confirmation dialog and send2trash() call (see _delete_photo_from_filmstrip())
 
     photoSaveRequested = Signal(str)  # right-click "Save DNG"
+    saveAllRequested = Signal()
 
     THUMB_SIZE = 90
 
@@ -1589,6 +1625,7 @@ class FilmstripWidget(QWidget):
         self._buttons = {}  # path -> QToolButton
         self._thumb_pixmaps = {}  # path -> the plain, un-badged decoded thumbnail
         self._statuses = {}  # path -> "saved" / "unsaved" / absent (no badge)
+        self._turns = {}  # path -> quarter turns clockwise for the thumbnail
         self._current_path = None
 
         outer = QHBoxLayout(self)
@@ -1616,6 +1653,7 @@ class FilmstripWidget(QWidget):
         self._buttons = {}
         self._thumb_pixmaps = {}
         self._statuses = {}
+        self._turns = {}
         self._current_path = None
         while self.strip_layout.count() > 1:  # everything except the trailing stretch
             item = self.strip_layout.takeAt(0)
@@ -1646,11 +1684,14 @@ class FilmstripWidget(QWidget):
         context menu rather than repurposing the primary click."""
         menu = QMenu(self)
         save_action = menu.addAction("Save DNG")
+        save_all_action = menu.addAction("Save All Modified")
         menu.addSeparator()  # away from Delete, a slip of the mouse apart otherwise
         delete_action = menu.addAction("Delete Photo…")
         chosen = menu.exec(btn.mapToGlobal(pos))
         if chosen == save_action:
             self.photoSaveRequested.emit(path)
+        elif chosen == save_all_action:
+            self.saveAllRequested.emit()
         elif chosen == delete_action:
             self.photoDeleteRequested.emit(path)
 
@@ -1666,6 +1707,7 @@ class FilmstripWidget(QWidget):
         btn.deleteLater()
         self._thumb_pixmaps.pop(path, None)
         self._statuses.pop(path, None)
+        self._turns.pop(path, None)
         if self._current_path == path:
             self._current_path = None
         if not self._buttons:
@@ -1708,6 +1750,14 @@ class FilmstripWidget(QWidget):
             self._statuses[path] = status
         self._refresh_icon(path)
 
+    def paths(self):
+        return list(self._buttons)
+
+    def set_turns(self, path, turns):
+        if path in self._buttons and self._turns.get(path, 0) != turns:
+            self._turns[path] = turns
+            self._refresh_icon(path)
+
     def _refresh_icon(self, path):
         """(Re)composites path's badge (if any) onto its own plain thumbnail and sets it
         as the button's icon — the single place both set_thumbnail() and set_status() funnel
@@ -1718,6 +1768,8 @@ class FilmstripWidget(QWidget):
         base = self._thumb_pixmaps.get(path)
         if btn is None or base is None:
             return  # no real pixmap yet (still scanning, or a filename-text fallback)
+        if self._turns.get(path):
+            base = base.transformed(QTransform().rotate(90 * self._turns[path]))
         status = self._statuses.get(path)
         if status is None:
             btn.setIcon(QIcon(base))
@@ -1793,6 +1845,8 @@ class ImageLabel(QLabel):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.turns = 0  # quarter turns clockwise of the pixmap relative to the sensor frame;
+        # every overlay and fraction below stays in the sensor frame
         self.overlay_ellipses = []  # list of dict(cx, cy, rx, ry, rotation), one per radial filter
         self.selected_index = -1
         self._drag_mode = None  # None | 'center' | 'rx' | 'ry' | 'rotate'
@@ -1830,6 +1884,29 @@ class ImageLabel(QLabel):
         self._spinner_frame = 0
         self._spinner_timer = QTimer(self)
         self._spinner_timer.timeout.connect(self._advance_spinner)
+
+    def _frame_size(self):
+        """Size of the shown picture measured in the sensor frame."""
+        pixmap = self.pixmap()
+        if self.turns % 2:
+            return pixmap.height(), pixmap.width()
+        return pixmap.width(), pixmap.height()
+
+    def _frame_transform(self):
+        """Sensor-frame screen pixels to widget pixels."""
+        pixmap = self.pixmap()
+        transform = QTransform()
+        if not pixmap or pixmap.isNull():
+            return transform
+        pw, ph = self._frame_size()
+        transform.translate(max(0.0, (self.width() - pixmap.width()) / 2.0) + pixmap.width() / 2.0,
+                            max(0.0, (self.height() - pixmap.height()) / 2.0) + pixmap.height() / 2.0)
+        transform.rotate(90 * self.turns)
+        transform.translate(-pw / 2.0, -ph / 2.0)
+        return transform
+
+    def _to_frame(self, pos):
+        return self._frame_transform().inverted()[0].map(pos)
 
     def start_spinner(self):
         if self._spinner_active:
@@ -1895,13 +1972,9 @@ class ImageLabel(QLabel):
         if not pixmap or pixmap.isNull() or not (0 <= index < len(self.overlay_ellipses)):
             return None
         e = self.overlay_ellipses[index]
-        x_off = max(0.0, (self.width() - pixmap.width()) / 2.0)
-        y_off = max(0.0, (self.height() - pixmap.height()) / 2.0)
-        return (
-            x_off + e["cx"] * pixmap.width(), y_off + e["cy"] * pixmap.height(),
-            e["rx"] * pixmap.width(), e["ry"] * pixmap.height(), e["rotation"],
-            x_off, y_off, pixmap.width(), pixmap.height(),
-        )
+        pw, ph = self._frame_size()
+        return (e["cx"] * pw, e["cy"] * ph, e["rx"] * pw, e["ry"] * ph, e["rotation"],
+                0.0, 0.0, pw, ph)
 
     def _ellipse_screen_geom(self):
         return self._screen_geom_for(self.selected_index)
@@ -1949,9 +2022,8 @@ class ImageLabel(QLabel):
         if not pixmap or pixmap.isNull() or not (0 <= index < len(self.overlay_lines)):
             return None
         ln = self.overlay_lines[index]
-        x_off = max(0.0, (self.width() - pixmap.width()) / 2.0)
-        y_off = max(0.0, (self.height() - pixmap.height()) / 2.0)
-        pw, ph = pixmap.width(), pixmap.height()
+        x_off = y_off = 0.0
+        pw, ph = self._frame_size()
         return (
             x_off + ln["zero_x"] * pw, y_off + ln["zero_y"] * ph,
             x_off + ln["full_x"] * pw, y_off + ln["full_y"] * ph,
@@ -1996,9 +2068,8 @@ class ImageLabel(QLabel):
         if not pixmap or pixmap.isNull() or self.overlay_crop is None:
             return None
         c = self.overlay_crop
-        x_off = max(0.0, (self.width() - pixmap.width()) / 2.0)
-        y_off = max(0.0, (self.height() - pixmap.height()) / 2.0)
-        pw, ph = pixmap.width(), pixmap.height()
+        x_off = y_off = 0.0
+        pw, ph = self._frame_size()
         return (x_off + c["left"] * pw, y_off + c["top"] * ph,
                 x_off + c["right"] * pw, y_off + c["bottom"] * ph, x_off, y_off, pw, ph)
 
@@ -2038,6 +2109,8 @@ class ImageLabel(QLabel):
             self._zoom_rubber_band.setGeometry(QRect(self._zoom_select_origin, QSize()))
             self._zoom_rubber_band.show()
             return
+
+        widget_pos, pos = pos, self._to_frame(pos)
 
         if self.overlay_crop is not None:
             hit = self._hit_test_crop_handles(pos)
@@ -2104,7 +2177,7 @@ class ImageLabel(QLabel):
         # press never crossed the drag threshold below — otherwise a click-and-drag pan
         # would *also* fire the WB/radial/gradient/spot pickers at the press-down point,
         # which is not what dragging to pan means.
-        self._pan_press_pos = QPoint(int(pos.x()), int(pos.y()))
+        self._pan_press_pos = QPoint(int(widget_pos.x()), int(widget_pos.y()))
         self._pan_active = False
         super().mousePressEvent(event)
 
@@ -2153,7 +2226,7 @@ class ImageLabel(QLabel):
         if geom is None:
             return
         cx, cy, rx, ry, rotation, x_off, y_off, pw, ph = geom
-        pos = event.position()
+        pos = self._to_frame(event.position())
         e = self.overlay_ellipses[self.selected_index]
 
         if self._drag_mode == "center":
@@ -2179,7 +2252,7 @@ class ImageLabel(QLabel):
         if geom is None:
             return
         _, _, _, _, x_off, y_off, pw, ph = geom
-        pos = event.position()
+        pos = self._to_frame(event.position())
         ln = self.overlay_lines[self.selected_line_index]
 
         if self._line_drag_mode == "zero":
@@ -2207,7 +2280,7 @@ class ImageLabel(QLabel):
         if geom is None:
             return
         _, _, _, _, x_off, y_off, pw, ph = geom
-        pos = event.position()
+        pos = self._to_frame(event.position())
         c = self.overlay_crop
         fx = max(0.0, min(1.0, (pos.x() - x_off) / pw))
         fy = max(0.0, min(1.0, (pos.y() - y_off) / ph))
@@ -2254,9 +2327,8 @@ class ImageLabel(QLabel):
         if not pixmap or pixmap.isNull() or not (0 <= index < len(self.overlay_spots)):
             return None
         s = self.overlay_spots[index]
-        x_off = max(0.0, (self.width() - pixmap.width()) / 2.0)
-        y_off = max(0.0, (self.height() - pixmap.height()) / 2.0)
-        pw, ph = pixmap.width(), pixmap.height()
+        x_off = y_off = 0.0
+        pw, ph = self._frame_size()
         return (
             x_off + s["dest_x"] * pw, y_off + s["dest_y"] * ph,
             x_off + s["src_x"] * pw, y_off + s["src_y"] * ph,
@@ -2297,7 +2369,7 @@ class ImageLabel(QLabel):
         if geom is None:
             return
         dx, dy, sx, sy, r, x_off, y_off, pw, ph = geom
-        pos = event.position()
+        pos = self._to_frame(event.position())
         fx = max(0.0, min(1.0, (pos.x() - x_off) / pw))
         fy = max(0.0, min(1.0, (pos.y() - y_off) / ph))
         s = self.overlay_spots[self.selected_spot_index]
@@ -2362,14 +2434,12 @@ class ImageLabel(QLabel):
             # `clicked` actually fires now (see mousePressEvent's own comment for why it
             # moved here), feeding the WB/radial/gradient/spot pickers same as before.
             if self._pan_press_pos is not None:
-                pos = event.position()
                 pixmap = self.pixmap()
                 if pixmap and not pixmap.isNull():
-                    x_off = max(0.0, (self.width() - pixmap.width()) / 2.0)
-                    y_off = max(0.0, (self.height() - pixmap.height()) / 2.0)
-                    px, py = pos.x() - x_off, pos.y() - y_off
-                    if 0 <= px < pixmap.width() and 0 <= py < pixmap.height():
-                        self.clicked.emit(px / pixmap.width(), py / pixmap.height())
+                    pos = self._to_frame(event.position())
+                    pw, ph = self._frame_size()
+                    if 0 <= pos.x() < pw and 0 <= pos.y() < ph:
+                        self.clicked.emit(pos.x() / pw, pos.y() / ph)
             self._pan_press_pos = None
             super().mouseReleaseEvent(event)
 
@@ -2394,6 +2464,8 @@ class ImageLabel(QLabel):
                 painter.setPen(QPen(colour, width))
                 painter.drawLine(*self._straighten_line)
 
+        frame = self._frame_transform()
+        painter.setTransform(frame)
         if self.overlay_crop is not None:
             self._paint_crop(painter)
 
@@ -2406,10 +2478,11 @@ class ImageLabel(QLabel):
             cx, cy, rx, ry, rotation = geom[:5]
             painter.setPen(QPen(QColor(255, 220, 0, 140), 1, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
+            painter.save()
             painter.translate(cx, cy)
             painter.rotate(rotation)
             painter.drawEllipse(QPointF(0, 0), rx, ry)
-            painter.resetTransform()
+            painter.restore()
 
         geom = self._ellipse_screen_geom()
         if geom is not None:
@@ -2417,10 +2490,11 @@ class ImageLabel(QLabel):
 
             painter.setPen(QPen(QColor(255, 220, 0), 2, Qt.DashLine))
             painter.setBrush(Qt.NoBrush)
+            painter.save()
             painter.translate(cx, cy)
             painter.rotate(rotation)
             painter.drawEllipse(QPointF(0, 0), rx, ry)
-            painter.resetTransform()
+            painter.restore()
 
             top_x, top_y = self._local_to_screen(cx, cy, rotation, 0, -ry)
             rot_x, rot_y = self._local_to_screen(cx, cy, rotation, 0, -ry - self.ROTATE_HANDLE_OFFSET)
@@ -2435,6 +2509,7 @@ class ImageLabel(QLabel):
         self._paint_spots(painter)
 
         if self._spinner_active:
+            painter.resetTransform()
             self._paint_spinner(painter)
 
     def _paint_one_spot(self, painter, geom, selected):
@@ -3062,6 +3137,7 @@ class ThumbnailScanThread(QThread):
 
     thumbnail_ready = Signal(str, str, int)  # dng_path, extracted_thumb_jpeg_path (or ""), generation
     saved_status_ready = Signal(dict, int)   # {dng_path: has_saved_edits}, generation
+    orientation_ready = Signal(dict, int)    # {dng_path: EXIF Orientation}, generation
     finished_scan = Signal(int)              # generation
 
     def __init__(self, paths, exiftool_path, scratch_dir, generation, parent=None):
@@ -3082,10 +3158,12 @@ class ThumbnailScanThread(QThread):
                 self.thumbnail_ready.emit(path, thumb_path if os.path.isfile(thumb_path) else "",
                                            self.generation)
 
-            status_args = [self.exiftool_path, "-j", "-n", "-G", "-XMP-crs:WhiteBalance"] + self.paths
+            status_args = [self.exiftool_path, "-j", "-n", "-G", "-XMP-crs:WhiteBalance",
+                           "-IFD0:Orientation"] + self.paths
             result = subprocess.run(status_args, capture_output=True, timeout=180,
                                      creationflags=_NO_WINDOW_FLAGS)
             status_map = {}
+            orientations = {}
             try:
                 entries = json.loads(result.stdout.decode("utf-8", errors="replace"))
             except Exception:
@@ -3101,7 +3179,9 @@ class ThumbnailScanThread(QThread):
                     continue
                 real_path = norm_lookup.get(os.path.normpath(src), src)
                 status_map[real_path] = entry.get("XMP:WhiteBalance") is not None
+                orientations[real_path] = entry.get("EXIF:Orientation", 1)
             self.saved_status_ready.emit(status_map, self.generation)
+            self.orientation_ready.emit(orientations, self.generation)
         except Exception:
             pass
         finally:
@@ -3905,6 +3985,9 @@ class DNGForge(QMainWindow):
         # Deliberately session-only, like the gallery filmstrip: nothing here is written to
         # disk or restored on next launch, just an in-memory _capture_edit_state() snapshot.
         self._settings_clipboard = None
+        self.orientation = 1        # EXIF Orientation on screen, part of the edit state
+        self._file_orientation = 1  # the one the open file carries
+        self._batch_saving = False  # save_all_modified() opens photos without previews
 
         # Zoom detail rendering — see "Zoom" below. Lazily builds a full-resolution,
         # already-demosaiced copy the first time the user zooms in past the work copy's own
@@ -4042,6 +4125,10 @@ class DNGForge(QMainWindow):
         file_menu.addAction(open_action)
         file_menu.addAction(open_folder_action)
         file_menu.addAction(save_action)
+        save_all_action = QAction("Save All Modified", self)
+        save_all_action.setShortcut("Ctrl+Shift+S")
+        save_all_action.triggered.connect(self.save_all_modified)
+        file_menu.addAction(save_all_action)
         file_menu.addAction(export_action)
         file_menu.addSeparator()
         file_menu.addAction(batch_converter_action)
@@ -4074,6 +4161,14 @@ class DNGForge(QMainWindow):
         edit_menu.addSeparator()
         edit_menu.addAction(copy_settings_action)
         edit_menu.addAction(self.paste_settings_action)
+        edit_menu.addSeparator()
+        for text, shortcut, turns in (("Rotate 90\u00b0 Left", "Ctrl+[", -1),
+                                      ("Rotate 90\u00b0 Right", "Ctrl+]", 1),
+                                      ("Rotate 180\u00b0", "", 2)):
+            action = QAction(text, self)
+            action.setShortcut(shortcut)
+            action.triggered.connect(lambda checked=False, t=turns: self.rotate_photo(t))
+            edit_menu.addAction(action)
 
         zoom_in_action = QAction("Zoom In", self)
         zoom_in_action.setShortcut("Ctrl+=")
@@ -4205,7 +4300,11 @@ class DNGForge(QMainWindow):
         self.save_top_btn.setToolTip("Writes the edits and the new preview into the DNG (Ctrl+S)")
         self.save_top_btn.clicked.connect(self.save_to_dng)
         top_row = QHBoxLayout()
+        self.save_all_btn = QPushButton("Save All")
+        self.save_all_btn.setToolTip("Saves every modified photo, the ones with a red dot (Ctrl+Shift+S)")
+        self.save_all_btn.clicked.connect(self.save_all_modified)
         top_row.addWidget(self.save_top_btn)
+        top_row.addWidget(self.save_all_btn)
         top_row.addWidget(self.batch_converter_btn)
         side_panel = QWidget()
         side_layout = QVBoxLayout(side_panel)
@@ -4233,6 +4332,7 @@ class DNGForge(QMainWindow):
         self.filmstrip.photoActivated.connect(self.load_dng)
         self.filmstrip.photoDeleteRequested.connect(self._delete_photo_from_filmstrip)
         self.filmstrip.photoSaveRequested.connect(self._save_photo_from_filmstrip)
+        self.filmstrip.saveAllRequested.connect(self.save_all_modified)
         central_layout.addWidget(self.filmstrip)
 
         self.setCentralWidget(central)
@@ -4276,6 +4376,9 @@ class DNGForge(QMainWindow):
         # not built/updated here.
         self.histogram_widget = HistogramWidget()
         layout.addWidget(self.histogram_widget)
+        self.exposure_info_label = QLabel()  # shooting data, filled when a photo is opened
+        self.exposure_info_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.exposure_info_label)
 
         # ================================================================
         # Basic — Lightroom's own Basic panel merges Profile, White Balance, Tone and
@@ -4335,6 +4438,16 @@ class DNGForge(QMainWindow):
             "Drag on the image along something that should be horizontal or vertical (Esc cancels)")
         self.straighten_btn.toggled.connect(self._on_straighten_toggled)
         crop_layout.addWidget(self.straighten_btn)
+
+        rotate_row = QHBoxLayout()
+        for text, tip, turns in (("\u27f2 90\u00b0", "Rotate 90\u00b0 left (Ctrl+[)", -1),
+                                 ("\u27f3 90\u00b0", "Rotate 90\u00b0 right (Ctrl+])", 1),
+                                 ("180\u00b0", "Rotate 180\u00b0", 2)):
+            button = QPushButton(text)
+            button.setToolTip(tip)
+            button.clicked.connect(lambda checked=False, t=turns: self.rotate_photo(t))
+            rotate_row.addWidget(button)
+        crop_layout.addLayout(rotate_row)
 
         self.crop_controls = QWidget()
         cc_layout = QVBoxLayout(self.crop_controls)
@@ -5085,9 +5198,13 @@ class DNGForge(QMainWindow):
         self._gradient_picker_armed = False
         self.image_label.setCursor(Qt.ArrowCursor)
 
+        turns = ORIENTATION_TURNS[self.orientation]
+        u, v = display_to_sensor(x_frac, y_frac, -turns)  # where the click landed on screen
+        zero_x, zero_y = display_to_sensor(u, max(0.0, v - 0.15), turns)
+        full_x, full_y = display_to_sensor(u, min(1.0, v + 0.15), turns)
         self.gradient_filters.append({
-            "zero_x": x_frac, "zero_y": max(0.0, y_frac - 0.15),
-            "full_x": x_frac, "full_y": min(1.0, y_frac + 0.15),
+            "zero_x": zero_x, "zero_y": zero_y,
+            "full_x": full_x, "full_y": full_y,
             "invert": False, "exposure": 0.0, "contrast": 0, "saturation": 0,
         })
         self._select_gradient_filter(len(self.gradient_filters) - 1)
@@ -5694,6 +5811,7 @@ class DNGForge(QMainWindow):
         self._thumbnail_thread = ThumbnailScanThread(paths, self.exiftool_path, scratch, generation, parent=self)
         self._thumbnail_thread.thumbnail_ready.connect(self._on_thumbnail_ready)
         self._thumbnail_thread.saved_status_ready.connect(self._on_folder_saved_status_ready)
+        self._thumbnail_thread.orientation_ready.connect(self._on_folder_orientation_ready)
         self._thumbnail_thread.finished_scan.connect(self._on_thumbnail_scan_finished)
         self._thumbnail_thread.start()
         self.statusBar().showMessage(f"{len(paths)} .dng file(s) found in {os.path.basename(folder)} — loading previews…")
@@ -5716,6 +5834,16 @@ class DNGForge(QMainWindow):
             except OSError:
                 pass
         self.filmstrip.set_thumbnail(dng_path, pix)
+
+    def _on_folder_orientation_ready(self, orientations, generation):
+        if generation != self._gallery_generation:
+            return
+        for path, orientation in orientations.items():
+            if path == self.raw_path:
+                orientation = self.orientation
+            else:
+                orientation = self._session_edit_cache.get(path, {}).get("orientation", orientation)
+            self.filmstrip.set_turns(path, ORIENTATION_TURNS.get(orientation, 0))
 
     def _on_folder_saved_status_ready(self, status_map, generation):
         if generation != self._gallery_generation:
@@ -5834,6 +5962,8 @@ class DNGForge(QMainWindow):
         self.camera_profile = load_dng_camera_profile(self.exiftool_path, path, tags=combined_tags)
 
         self.setWindowTitle(f"DNGForge — {os.path.basename(path)}")
+        orientation = (combined_tags or {}).get("EXIF:Orientation", 1)
+        self._file_orientation = orientation if orientation in ORIENTATION_TURNS else 1
         self.reset_controls()
         xmp_state = read_xmp_crs_state(self.exiftool_path, path, tags=combined_tags)
         self._folder_saved_edit_status[path] = xmp_state is not None
@@ -5901,6 +6031,7 @@ class DNGForge(QMainWindow):
         self.metadata_values = read_metadata(
             self.exiftool_path, path, self.raw.sizes.width, self.raw.sizes.height
         )
+        self.exposure_info_label.setText(exposure_summary(self.metadata_values))
 
     def _show_xmp_info(self):
         """User-requested debug tool ("puoi implementare un tasto info... così anche io posso
@@ -6013,7 +6144,23 @@ class DNGForge(QMainWindow):
 
         dialog.exec()
 
+    def _set_orientation(self, orientation):
+        self.orientation = orientation
+        turns = ORIENTATION_TURNS[orientation]
+        self.image_label.turns = turns
+        if self.raw_path:
+            self.filmstrip.set_turns(self.raw_path, turns)
+        self._update_image_label()
+
+    def rotate_photo(self, turns):
+        """Quarter turns clockwise. Only the Orientation tag changes: nothing is re-rendered."""
+        if self.raw is None:
+            return
+        self._set_orientation(rotate_orientation(self.orientation, turns))
+        self._schedule_update()
+
     def reset_controls(self):
+        self._set_orientation(self._file_orientation)
         self.profile_combo.setCurrentIndex(0)  # Adobe Color
         self.wb_mode.blockSignals(True)
         self.wb_mode.setCurrentIndex(0)  # As Shot
@@ -6427,7 +6574,7 @@ class DNGForge(QMainWindow):
                 pass
             self._old_work_dirs.append(self._work_dng_dir)
             self._work_dng_dir = None
-        if not self._dngconv_path:
+        if not self._dngconv_path or self._batch_saving:
             return
         self._work_stamp = _file_stamp(path)
         cached = self._preview_cache.get(path)
@@ -6513,6 +6660,7 @@ class DNGForge(QMainWindow):
         aspect preset (only the rectangle counts) and the tone mode beyond being Auto or not.
         """
         state = self._capture_edit_state()
+        del state["orientation"]  # applied on screen, the rendered pixels do not depend on it
         state["tone_mode"] = state["tone_mode"] == "Auto"
         if state["crop"] is not None:
             state["crop"].pop("aspect", None)  # a copy: _capture_edit_state() deep-copies it
@@ -6766,6 +6914,9 @@ class DNGForge(QMainWindow):
         if self._zoom_level is None or self._preview_pixmap is None or self._preview_pixmap.isNull():
             return None
         pm_w, pm_h = self._preview_pixmap.width(), self._preview_pixmap.height()
+        turns = ORIENTATION_TURNS[self.orientation]
+        if turns % 2:
+            pm_w, pm_h = pm_h, pm_w
         if pm_w <= 0 or pm_h <= 0:
             return None
         scaled_w, scaled_h = pm_w * self._zoom_level, pm_h * self._zoom_level
@@ -6776,8 +6927,10 @@ class DNGForge(QMainWindow):
         x1, y1 = min(x0 + vp_w, scaled_w), min(y0 + vp_h, scaled_h)
         if x1 <= x0 or y1 <= y0:
             return None
-        return {"left": x0 / scaled_w, "top": y0 / scaled_h,
-                "right": x1 / scaled_w, "bottom": y1 / scaled_h}
+        ax, ay = display_to_sensor(x0 / scaled_w, y0 / scaled_h, turns)
+        bx, by = display_to_sensor(x1 / scaled_w, y1 / scaled_h, turns)
+        return {"left": min(ax, bx), "top": min(ay, by),
+                "right": max(ax, bx), "bottom": max(ay, by)}
 
     def _rendered_frame_native_size(self):
         """(width, height) in sensor pixels of the frame the preview shows. Taken from the
@@ -7053,6 +7206,7 @@ class DNGForge(QMainWindow):
             "gradient_filters": copy.deepcopy(self.gradient_filters),
             "spots": copy.deepcopy(self.spots),
             "crop": copy.deepcopy(self.crop),
+            "orientation": self.orientation,
         }
 
     def _apply_edit_state(self, state: dict):
@@ -7161,6 +7315,7 @@ class DNGForge(QMainWindow):
             self.spots = copy.deepcopy(state.get("spots", []))
             self._select_spot(-1)
 
+            self._set_orientation(state.get("orientation", self._file_orientation))
             self.crop = copy.deepcopy(state["crop"])
             self._crop_editing = False
             has_crop = self.crop is not None
@@ -7243,7 +7398,8 @@ class DNGForge(QMainWindow):
         """
         if self.raw is None or self._settings_clipboard is None:
             return
-        self._apply_edit_state(self._settings_clipboard)
+        # Rotation belongs to the single photo, it is not pasted along.
+        self._apply_edit_state({**self._settings_clipboard, "orientation": self.orientation})
         self.statusBar().showMessage("Settings pasted")
 
     def revert_to_saved(self):
@@ -7346,6 +7502,9 @@ class DNGForge(QMainWindow):
         self.raw.close()
         self.raw = None
         self.raw_path = None
+        # A discarded rotation must not stay on the thumbnail.
+        self.filmstrip.set_turns(closed_path, ORIENTATION_TURNS[self._file_orientation])
+        self._file_orientation = 1
         self.filmstrip.set_current(None)
         # Refreshed only now that self.raw/self.raw_path are actually cleared — computing
         # this any earlier would still see the about-to-be-discarded live edit state (the
@@ -7356,6 +7515,7 @@ class DNGForge(QMainWindow):
         self.camera_profile = None
         self.camera_wb = None
         self.metadata_values = {}
+        self.exposure_info_label.setText("")
         self._lens_correction = None
         self.lens_match_label.setText("")
         self._undo_stack = []
@@ -7376,6 +7536,60 @@ class DNGForge(QMainWindow):
         self.reset_controls()
         self._set_zoom_level(None)
         self.setWindowTitle("DNGForge")
+
+    def save_all_modified(self):
+        """Saves every photo flagged with the red dot, plus the open one if modified. Saving
+        works on the open photo only, so each is opened in turn, without rendering a preview.
+        """
+        previous = self.raw_path
+        paths = [p for p in self.filmstrip.paths()
+                 if self._compute_filmstrip_status(p) == "unsaved"]
+        if previous and previous not in paths and self._capture_edit_state() != self._saved_edit_state:
+            paths.append(previous)
+        if not paths:
+            self.statusBar().showMessage("No modified photos to save", 5000)
+            return
+        if QMessageBox.question(
+            self, "Save All Modified",
+            f"Save {len(paths)} modified photo(s)? The changes are written into the DNG files.",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        ) != QMessageBox.Yes:
+            return
+        if previous in paths:  # first, while it is still open
+            paths.remove(previous)
+            paths.insert(0, previous)
+
+        progress = QProgressDialog("", "Cancel", 0, len(paths), self)
+        progress.setWindowTitle("Save All Modified")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        saved, failed, switched = 0, [], False
+        try:
+            for i, path in enumerate(paths):
+                progress.setLabelText(f"Saving {os.path.basename(path)} ({i + 1} of {len(paths)})…")
+                progress.setValue(i)
+                QApplication.processEvents()
+                if progress.wasCanceled():
+                    break
+                if path != self.raw_path:
+                    self._batch_saving = switched = True
+                    self.load_dng(path)
+                if self.raw_path == path and self.save_to_dng():
+                    saved += 1
+                else:
+                    failed.append(os.path.basename(path))
+        finally:
+            self._batch_saving = False
+            progress.close()
+        if switched:
+            if previous:
+                self.load_dng(previous)
+            else:
+                self.load_dng(self.raw_path)  # the last one, now with its preview
+        message = f"Saved {saved} of {len(paths)} photo(s)"
+        if failed:
+            message += " — not saved: " + ", ".join(failed)
+        self.statusBar().showMessage(message, 10000)
 
     def _save_photo_from_filmstrip(self, path):
         """Right-click → Save DNG saves the clicked photo. Rendering and writing work on the
@@ -7887,6 +8101,8 @@ class DNGForge(QMainWindow):
                     "-ifd0:imageheight<imageheight",
                     "-ifd0:rowsperstrip<imageheight",
                 ]
+            if self.orientation != self._file_orientation:
+                args.append(f"-IFD0:Orientation#={self.orientation}")
             # Reuse the exact xmp_args already rendered above (not a fresh
             # _build_all_edit_xmp_args() call) so the tags recorded on the original are
             # guaranteed to match what was actually rendered into the embedded preview.
@@ -7909,6 +8125,7 @@ class DNGForge(QMainWindow):
             args += ["-overwrite_original", path]
 
             _persistent_exiftool_execute(self.exiftool_path, *args)
+            self._file_orientation = self.orientation
             # The cached preview still shows what was just saved; only the file's stamp moved.
             self._work_stamp = _file_stamp(path)
             self._preview_cache.restamp(path)
@@ -8069,6 +8286,7 @@ class DNGForge(QMainWindow):
                 _persistent_exiftool_execute(
                     self.exiftool_path,
                     "-tagsfromfile", self.raw_path, "-all:all", "--xmp-crs:all",
+                    f"-IFD0:Orientation#={self.orientation}",  # may not be saved yet
                     f"-EXIF:Software={APP_SOFTWARE_NAME}",
                     f"-XMP-xmp:CreatorTool={APP_SOFTWARE_NAME}",
                     "-tagsfromfile", "@",
@@ -8103,12 +8321,16 @@ class DNGForge(QMainWindow):
         pixmap = self._default_preview_pixmap if show_default else getattr(self, "_preview_pixmap", None)
         if pixmap is None:
             return
+        turns = ORIENTATION_TURNS[self.orientation]
+        rotation = QTransform().rotate(90 * turns)
         if self._zoom_level is None:
             self.image_scroll.setWidgetResizable(True)
+            size = self.image_label.size()
             scaled = pixmap.scaled(
-                self.image_label.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+                size.transposed() if turns % 2 else size,
+                Qt.KeepAspectRatio, Qt.SmoothTransformation
             )
-            self.image_label.setPixmap(scaled)
+            self.image_label.setPixmap(scaled.transformed(rotation) if turns else scaled)
         else:
             # Explicit zoom: the label takes its own (larger-than-viewport) size and the
             # QScrollArea shows scrollbars, instead of always fitting to the viewport.
@@ -8122,6 +8344,8 @@ class DNGForge(QMainWindow):
             # background, a real mismatch rather than a faithful "before" view.
             if not show_default and self._zoom_detail_pixmap is not None and self._zoom_detail_region is not None:
                 scaled = self._compose_zoom_detail(scaled)
+            if turns:  # last, so the detail patch is composed in the sensor frame
+                scaled = scaled.transformed(rotation)
             self.image_label.setPixmap(scaled)
             self.image_label.resize(scaled.size())
 
@@ -8226,6 +8450,8 @@ class DNGForge(QMainWindow):
         if self._preview_pixmap is None:
             return
         pw, ph = self._preview_pixmap.width(), self._preview_pixmap.height()
+        if ORIENTATION_TURNS[self.orientation] % 2:
+            pw, ph = ph, pw
         rect_w_frac, rect_h_frac = right - left, bottom - top
         if rect_w_frac <= 0 or rect_h_frac <= 0:
             return
