@@ -45,7 +45,14 @@ machine, that's the function to look at first.
 
 ## UI language
 
-**All English, no exceptions.** For most of this project's history the UI was a mix: control
+**Two languages, English is the base.** Every user-facing string is written in English and passed
+through `tr()` (`i18n.py`), with the Italian translation in the `IT` table there; the batch
+converter uses the same module and setting (View → Language, applied at the next start; until a
+choice is made it follows Windows). A new string needs both. Combo boxes (`NoWheelComboBox`) show
+the translation but `currentText()`/`setCurrentText()` work on the English name, which is what goes
+into the XMP and the saved states.
+
+**History of the English base** (before the Italian translation). For most of this project's history the UI was a mix: control
 panel labels/menus were always English (deliberately mirroring Lightroom/Camera Raw's own
 terminology, since that's the reference this app's panel layout imitates — see "Control panel"
 below), while status bar messages, confirmation dialogs, and a handful of menu items (Open
@@ -80,6 +87,14 @@ with DNGForge started in a folder holding only a NEF. The main window itself ope
 every way of opening goes through. Without it a NEF passed as argument, or picked through the former
 "All files" filter, was read by rawpy and `save_to_dng()` would have rewritten the original raw in
 place. Tried with a copy of the D90 NEF as argument: warning shown, file hash unchanged.
+
+## Windows executable (`build_exe.py`)
+
+`py build_exe.py OUTPUT_FOLDER` builds a one-folder PyInstaller application with the official
+exiftool package inside; Adobe DNG Converter stays a separate install. In the build
+`BUNDLE_DIR` is set: the bundled exiftool comes first, and Batch RAW Converter starts the same
+executable with `--batch-converter`, which runs the bundled `dng_converter_gui.pyw` (its imports
+that DNGForge itself does not use are listed as hidden imports in `build_exe.py`).
 
 ## Save and the IFD0 thumbnail of lossless DNGs
 
@@ -3579,6 +3594,8 @@ Not tried: straighten line and radial/graduated handles on a turned photo, mirro
   (github.com/ncruces/RethinkRAW, Go + Adobe DNG Converter). Findings are in this project's
   Claude memory (`dngforge-rethinkraw-research`), not duplicated here since they concern a
   different codebase, not this one.
+- **The test photos are in `example data/`** (gitignored); file names elsewhere in this document are
+  relative to that folder.
 - **Primary test file: `RAW_NIKON_D90.dng`** — converted from a Nikon D90 NEF via Adobe DNG
   Converter (`-c -p2 -fl -lossy`) using the user's own `nef2dnglossya.bat`. Preferred over the
   older `RAW_LEICA_M8.DNG` (from github.com/f-spot/raw-samples, kept around but secondary) since

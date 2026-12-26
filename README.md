@@ -44,6 +44,7 @@ Only `.dng` files can be opened: saving rewrites the opened file in place, so ca
 
 ## Main features
 
+- English and Italian interface (View → Language, applied at the next start), batch converter included
 - White balance: color picker on the raw sensor data, presets, colorimetric temperature/tint
 - Basic corrections (exposure, contrast) and tone (highlights/shadows/whites/blacks) as
   independent panels — a Reset in one never touches the other
@@ -106,9 +107,9 @@ DNGForge (**Batch RAW Converter…**, the button above the control panel or the 
 on its own. Started from DNGForge, its source folder is the one DNGForge is working in: the folder
 of the last photo or folder opened, or, before that, the one DNGForge was launched from (the working
 directory, e.g. a file manager's current folder). The raw files there are listed and selected at
-startup; **Cerca raw**, or Enter in the folder field, lists them again. A progress bar counts the
-finished files (it does not move within a single conversion), and **Interrompi** stops after the
-file in progress. The converter's own interface is in Italian.
+startup; **Find raw files**, or Enter in the folder field, lists them again. A progress bar counts the
+finished files (it does not move within a single conversion), and **Stop** stops after the
+file in progress. The converter uses the same interface language as DNGForge.
 DNG output goes into a subfolder, to be opened separately with **Open Folder…**.
 
 Output options:

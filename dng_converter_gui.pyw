@@ -40,6 +40,8 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, font, messagebox, scrolledtext, ttk
 
+from i18n import tr
+
 try:
     from PIL import Image
     try:
@@ -187,13 +189,13 @@ def leggi_data_exif(path, exiftool):
 def applica_data(path, dt, log_q):
     """Imposta data di modifica/accesso del file dalla data Exif (sostituisce exiv2 -T)."""
     if dt is None:
-        log_q.put(("detail", "    (data Exif non trovata: data file invariata)"))
+        log_q.put(("detail", tr("    (no Exif date found: file date unchanged)")))
         return
     ts = dt.timestamp()
     try:
         os.utime(path, (ts, ts))
     except Exception as e:
-        log_q.put(("detail", f"    (impossibile impostare la data: {e})"))
+        log_q.put(("detail", tr("    (cannot set the date: {0})").format(e)))
 
 
 def is_pure_extract(opts) -> bool:
@@ -247,7 +249,7 @@ def descrivi_comandi(src: Path, opts, tools, dims) -> list:
         lines.append(f'mkdir "{out_dir.name}"')
         lines.append(_fmt_cmd(cmd_dng(src, out_dir, opts, tools.get("dng") or "AdobeDNGConverter")))
         if opts["timestamp"]:
-            lines.append(f'imposta data file da Exif → {out_dir.name}/{stem}.dng')
+            lines.append(tr('set file date from Exif → {0}/{1}.dng').format(out_dir.name, stem))
         return lines
 
     # JPG
@@ -257,7 +259,7 @@ def descrivi_comandi(src: Path, opts, tools, dims) -> list:
         lines.append(_fmt_cmd([T("exiftool"), "-tagsfromfile", src.name, "-overwrite_original",
                                f'{out_dir.name}/{stem}.jpg']))
         if opts["timestamp"]:
-            lines.append(f'imposta data file da Exif → {out_dir.name}/{stem}.jpg')
+            lines.append(tr('set file date from Exif → {0}/{1}.jpg').format(out_dir.name, stem))
         return lines
 
     extr = "fullsize" if opts["keep_fullsize"] else "«temp»"
@@ -266,16 +268,16 @@ def descrivi_comandi(src: Path, opts, tools, dims) -> list:
     lines.append(f'mkdir "{out_dir.name}"')
     tgt = longest_target(opts, dims)
     if tgt:
-        res_desc = f'ridimensiona a lato lungo {tgt} px, '
+        res_desc = tr('resize to long side {0} px, ').format(tgt)
     elif opts["res"] == "mp":
-        res_desc = f'ridimensiona a {opts["mp"]} MP, '
+        res_desc = tr('resize to {0} MP, ').format(opts["mp"])
     else:
         res_desc = ''
     lines.append(f'Pillow: {res_desc}q{opts["quality"]}, {DPI} dpi  →  {out_dir.name}/{stem}.jpg')
     if opts["timestamp"]:
-        lines.append(f'imposta data file da Exif → {out_dir.name}/{stem}.jpg')
+        lines.append(tr('set file date from Exif → {0}/{1}.jpg').format(out_dir.name, stem))
     if not opts["keep_fullsize"]:
-        lines.append(f'(elimina file temporaneo {stem}.jpg)')
+        lines.append(tr('(delete temporary file {0}.jpg)').format(stem))
     return lines
 
 
@@ -308,9 +310,9 @@ def _estrai(src, dest, exiftool, log_q) -> bool:
             if Path(dest).stat().st_size > 0:
                 return True
         except Exception as e:
-            log_q.put(("error", f"    ✗ Estrazione fallita: {e}"))
+            log_q.put(("error", tr("    ✗ Extraction failed: {0}").format(e)))
             return False
-    log_q.put(("error", f"    ✗ Nessun JPEG incorporato in {src.name}"))
+    log_q.put(("error", tr("    ✗ No embedded JPEG in {0}").format(src.name)))
     Path(dest).unlink(missing_ok=True)
     return False
 
@@ -345,7 +347,7 @@ def _esegui_file(src: Path, opts, tools, log_q) -> bool:
             return False
         out_file = out_dir / (stem + ".dng")
         if not out_file.exists():
-            log_q.put(("error", "    ✗ Adobe DNG Converter non ha prodotto output"))
+            log_q.put(("error", tr("    ✗ Adobe DNG Converter produced no output")))
             return False
         if opts["timestamp"]:
             applica_data(out_file, leggi_data_exif(out_file, tools["exiftool"]), log_q)
@@ -376,7 +378,7 @@ def _esegui_file(src: Path, opts, tools, log_q) -> bool:
         temporaneo = True
 
     try:
-        log_q.put(("cmd", f'  $ exiftool -b -JpgFromRaw "{src.name}"  (estrazione)'))
+        log_q.put(("cmd", tr('  $ exiftool -b -JpgFromRaw "{0}"  (extraction)').format(src.name)))
         if not _estrai(src, extr, tools["exiftool"], log_q):
             return False
         _run([tools["exiftool"], "-tagsfromfile", str(src), "-overwrite_original", str(extr)], log_q, quiet=True)
@@ -401,7 +403,7 @@ def worker(files, opts, tools, log_q, stop_ev):
     ok = err = 0
     for n, src in enumerate(files, 1):
         if stop_ev.is_set():
-            log_q.put(("detail", "\nInterrotto dall'utente."))
+            log_q.put(("detail", tr("\nStopped by the user.")))
             break
         log_q.put(("info", f"\n▶ {src.name}"))
         try:
@@ -412,9 +414,9 @@ def worker(files, opts, tools, log_q, stop_ev):
                 err += 1
         except Exception as e:
             err += 1
-            log_q.put(("error", f"    ✗ Eccezione: {e}"))
+            log_q.put(("error", tr("    ✗ Exception: {0}").format(e)))
         log_q.put(("progress", n))  # file concluso, riuscito o no
-    log_q.put(("summary", f"\n{'='*60}\nCompletato: {ok} OK, {err} errori\n{'='*60}"))
+    log_q.put(("summary", tr("\n{0}\nCompleted: {1} OK, {2} errors\n{0}").format('=' * 60, ok, err)))
     log_q.put(("done", None))
 
 
@@ -425,7 +427,7 @@ def worker(files, opts, tools, log_q, stop_ev):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Elaborazione raw (DNG/NEF) — batch")
+        self.title(tr("Batch RAW conversion (DNG/NEF)"))
         self.resizable(True, True)
         self.minsize(880, 720)
 
@@ -453,17 +455,17 @@ class App(tk.Tk):
         pad = dict(padx=10, pady=4)
 
         # Cartella
-        frm_dir = ttk.LabelFrame(self, text="Cartella sorgente (contenente i .dng/.nef)")
+        frm_dir = ttk.LabelFrame(self, text=tr("Source folder (with the .dng/.nef files)"))
         frm_dir.pack(fill="x", **pad)
         self._var_dir = tk.StringVar(value=str(Path.cwd()))
         e_dir = ttk.Entry(frm_dir, textvariable=self._var_dir)
         e_dir.pack(side="left", fill="x", expand=True, padx=5, pady=5)
         e_dir.bind("<Return>", lambda _e: self._cerca_file())
-        ttk.Button(frm_dir, text="Sfoglia…", command=self._scegli_dir).pack(side="left", padx=2)
-        ttk.Button(frm_dir, text="Cartella corrente", command=self._dir_corrente).pack(side="left", padx=5)
+        ttk.Button(frm_dir, text=tr("Browse…"), command=self._scegli_dir).pack(side="left", padx=2)
+        ttk.Button(frm_dir, text=tr("Current folder"), command=self._dir_corrente).pack(side="left", padx=5)
 
         # Formato
-        frm_fmt = ttk.LabelFrame(self, text="Formato output")
+        frm_fmt = ttk.LabelFrame(self, text=tr("Output format"))
         frm_fmt.pack(fill="x", **pad)
         self._var_format = tk.StringVar(value="jpg")
         for val, lbl in [("jpg", "JPG"), ("dng_lossy", "DNG lossy"), ("dng_lossless", "DNG lossless")]:
@@ -471,10 +473,10 @@ class App(tk.Tk):
                             command=self._on_format_change).pack(side="left", padx=12, pady=4)
 
         # Risoluzione
-        frm_res = ttk.LabelFrame(self, text="Risoluzione (limite lato lungo; non ingrandisce)")
+        frm_res = ttk.LabelFrame(self, text=tr("Resolution (long-side limit; never enlarges)"))
         frm_res.pack(fill="x", **pad)
         self._var_res = tk.StringVar(value="orig")
-        ttk.Radiobutton(frm_res, text="Originale", variable=self._var_res, value="orig",
+        ttk.Radiobutton(frm_res, text=tr("Original size"), variable=self._var_res, value="orig",
                         command=self._on_res_change).pack(side="left", padx=8, pady=4)
         ttk.Radiobutton(frm_res, text="Megapixel", variable=self._var_res, value="mp",
                         command=self._on_res_change).pack(side="left", padx=(12, 2))
@@ -484,15 +486,15 @@ class App(tk.Tk):
         self._spin_mp.pack(side="left")
         self._spin_mp.bind("<KeyRelease>", lambda _e: self._on_change())
         ttk.Label(frm_res, text="MP").pack(side="left", padx=(2, 12))
-        ttk.Radiobutton(frm_res, text="4K (lato lungo 3840)", variable=self._var_res, value="4k",
+        ttk.Radiobutton(frm_res, text=tr("4K (long side 3840)"), variable=self._var_res, value="4k",
                         command=self._on_res_change).pack(side="left", padx=8)
-        ttk.Radiobutton(frm_res, text="2048 (lato lungo)", variable=self._var_res, value="2048",
+        ttk.Radiobutton(frm_res, text=tr("2048 (long side)"), variable=self._var_res, value="2048",
                         command=self._on_res_change).pack(side="left", padx=8)
 
         # Qualità JPG
         self._frm_q = ttk.LabelFrame(self, text="JPEG")
         self._frm_q.pack(fill="x", **pad)
-        ttk.Label(self._frm_q, text="Qualità (q):").pack(side="left", padx=(8, 2))
+        ttk.Label(self._frm_q, text=tr("Quality (q):")).pack(side="left", padx=(8, 2))
         self._var_q = tk.IntVar(value=69)
         self._spin_q = ttk.Spinbox(self._frm_q, from_=1, to=100, textvariable=self._var_q,
                                    width=5, command=self._on_change)
@@ -501,38 +503,38 @@ class App(tk.Tk):
         ttk.Label(self._frm_q, text="(1–100)", foreground="gray").pack(side="left", padx=(4, 20))
         self._var_norec = tk.BooleanVar(value=True)
         self._chk_norec = ttk.Checkbutton(
-            self._frm_q, text="A risoluzione originale: estrai senza ricomprimere (lossless)",
+            self._frm_q, text=tr("At original resolution: extract without recompressing (lossless)"),
             variable=self._var_norec, command=self._on_change)
         self._chk_norec.pack(side="left", padx=4)
         self._var_keepfull = tk.BooleanVar(value=False)
         self._chk_keepfull = ttk.Checkbutton(
-            self._frm_q, text="conserva i JPEG a piena risoluzione (fullsize/)",
+            self._frm_q, text=tr("keep the full-resolution JPEGs (fullsize/)"),
             variable=self._var_keepfull, command=self._on_change)
         self._chk_keepfull.pack(side="left", padx=12)
 
         # Output + opzioni comuni
-        frm_out = ttk.LabelFrame(self, text="Output e opzioni")
+        frm_out = ttk.LabelFrame(self, text=tr("Output and options"))
         frm_out.pack(fill="x", **pad)
         ro = ttk.Frame(frm_out); ro.pack(fill="x", padx=5, pady=3)
-        ttk.Label(ro, text="Sottocartella output:").pack(side="left")
+        ttk.Label(ro, text=tr("Output subfolder:")).pack(side="left")
         self._var_out = tk.StringVar(value="")
         e_out = ttk.Entry(ro, textvariable=self._var_out, width=22)
         e_out.pack(side="left", padx=4)
         e_out.bind("<KeyRelease>", lambda _e: setattr(self, "_outdir_auto", False))
         self._var_outcur = tk.BooleanVar(value=False)
-        self._chk_outcur = ttk.Checkbutton(ro, text="nella cartella corrente (solo JPG)",
+        self._chk_outcur = ttk.Checkbutton(ro, text=tr("in the current folder (JPG only)"),
                                            variable=self._var_outcur, command=self._on_change)
         self._chk_outcur.pack(side="left", padx=12)
         rc = ttk.Frame(frm_out); rc.pack(fill="x", padx=5, pady=3)
         self._var_ts = tk.BooleanVar(value=True)
-        ttk.Checkbutton(rc, text="Imposta data del file da Exif",
+        ttk.Checkbutton(rc, text=tr("Set the file date from Exif"),
                         variable=self._var_ts, command=self._on_change).pack(side="left")
         self._var_rec = tk.BooleanVar(value=False)
-        ttk.Checkbutton(rc, text="Includi sottocartelle (ricorsivo)",
+        ttk.Checkbutton(rc, text=tr("Include subfolders (recursive)"),
                         variable=self._var_rec, command=self._cerca_file).pack(side="left", padx=20)
 
         # File trovati
-        frm_files = ttk.LabelFrame(self, text="File raw .dng/.nef trovati  (Ctrl+A = tutti)")
+        frm_files = ttk.LabelFrame(self, text=tr(".dng/.nef raw files found  (Ctrl+A = all)"))
         frm_files.pack(fill="both", **pad)
         self._listbox = tk.Listbox(frm_files, selectmode="extended", height=6, exportselection=False)
         self._listbox.pack(side="left", fill="both", expand=True, padx=5, pady=5)
@@ -541,12 +543,12 @@ class App(tk.Tk):
         self._listbox.configure(yscrollcommand=sb.set)
         self._listbox.bind("<<ListboxSelect>>", lambda _e: self._aggiorna_anteprima())
         frm_cerca = ttk.Frame(self); frm_cerca.pack(fill="x", padx=10)
-        ttk.Button(frm_cerca, text="🔍 Cerca raw", command=self._cerca_file).pack(side="left")
+        ttk.Button(frm_cerca, text=tr("🔍 Find raw files"), command=self._cerca_file).pack(side="left")
         self._lbl_files = ttk.Label(frm_cerca, text="")
         self._lbl_files.pack(side="left", padx=10)
 
         # Anteprima
-        frm_prev = ttk.LabelFrame(self, text="Anteprima comandi (primo file selezionato)")
+        frm_prev = ttk.LabelFrame(self, text=tr("Command preview (first selected file)"))
         frm_prev.pack(fill="x", **pad)
         self._txt_prev = tk.Text(frm_prev, height=6, state="disabled", wrap="none",
                                  font=("Consolas", 8), background="#f5f5f5")
@@ -561,9 +563,9 @@ class App(tk.Tk):
 
         # Avvio
         frm_run = ttk.Frame(self); frm_run.pack(fill="x", **pad)
-        self._btn_start = ttk.Button(frm_run, text="▶  Avvia", command=self._avvia)
+        self._btn_start = ttk.Button(frm_run, text=tr("▶  Start"), command=self._avvia)
         self._btn_start.pack(side="left")
-        self._btn_stop = ttk.Button(frm_run, text="⏹  Interrompi", command=self._interrompi, state="disabled")
+        self._btn_stop = ttk.Button(frm_run, text=tr("⏹  Stop"), command=self._interrompi, state="disabled")
         self._btn_stop.pack(side="left", padx=8)
         self._progress = ttk.Progressbar(frm_run, mode="determinate", length=260)
         self._progress.pack(side="left", padx=(8, 0))
@@ -689,9 +691,9 @@ class App(tk.Tk):
                 trovato = self._tool_presente(k)
                 manca = manca or not trovato
                 parti.append(("✓ " if trovato else "✗ ") + nomi[k])
-        testo = "Tool necessari: " + "   ".join(parti)
+        testo = tr("Required tools: ") + "   ".join(parti)
         if manca:
-            testo += "   →  procurati quelli con ✗ (Pillow: pip install Pillow)"
+            testo += tr("   →  the ones marked ✗ are needed (Pillow: pip install Pillow)")
         self._lbl_tool.configure(text=testo, foreground="#cc3333" if manca else "#128a12")
 
     def _dims_correnti(self):
@@ -719,7 +721,7 @@ class App(tk.Tk):
             for riga in descrivi_comandi(src, self._opts(), self._tools, dims):
                 self._txt_prev.insert("end", riga + "\n")
         except Exception as e:
-            self._txt_prev.insert("end", f"(errore anteprima: {e})")
+            self._txt_prev.insert("end", tr("(preview error: {0})").format(e))
         self._txt_prev.configure(state="disabled")
 
     # ------------------------------------------------------------------ cartella/file
@@ -736,7 +738,7 @@ class App(tk.Tk):
     def _cerca_file(self):
         d = self._var_dir.get().strip()
         if not d or not Path(d).is_dir():
-            messagebox.showwarning("Attenzione", "Seleziona prima una cartella valida.")
+            messagebox.showwarning(tr("Warning"), tr("Select a valid folder first."))
             return
         p = Path(d)
         it = p.rglob("*") if self._var_rec.get() else p.glob("*")
@@ -747,23 +749,23 @@ class App(tk.Tk):
         for f in found:
             self._listbox.insert("end", str(f.relative_to(p)))
         self._listbox.select_set(0, "end")
-        self._lbl_files.config(text=f"{len(found)} file raw trovati")
+        self._lbl_files.config(text=tr("{0} raw files found").format(len(found)))
         self._aggiorna_anteprima()
 
     # ------------------------------------------------------------------ avvio
     def _avvia(self):
         d = self._var_dir.get().strip()
         if not d or not Path(d).is_dir():
-            messagebox.showwarning("Attenzione", "Seleziona una cartella valida.")
+            messagebox.showwarning(tr("Warning"), tr("Select a valid folder."))
             return
         sel = self._listbox.curselection()
         if not sel:
-            messagebox.showwarning("Attenzione", "Nessun file selezionato.")
+            messagebox.showwarning(tr("Warning"), tr("No file selected."))
             return
         files = [self._all_files[i] for i in sel]
         opts = self._opts()
         if not opts["out_current"] and not (opts["out_dir_name"] or cartella_output_auto(opts)):
-            messagebox.showwarning("Attenzione", "Specifica una sottocartella di output.")
+            messagebox.showwarning(tr("Warning"), tr("Give an output subfolder."))
             return
         opts["out_dir_name"] = opts["out_dir_name"] or cartella_output_auto(opts)
 
@@ -771,26 +773,26 @@ class App(tk.Tk):
         if mancanti:
             nomi = {"dng": "Adobe DNG Converter", "exiftool": "exiftool",
                     "pillow": "Pillow  (pip install Pillow)"}
-            messagebox.showerror("Tool mancanti",
-                                 "Mancano:\n\n" + "\n".join("• " + nomi[t] for t in mancanti))
+            messagebox.showerror(tr("Missing tools"),
+                                 tr("Missing:\n\n") + "\n".join("• " + nomi[t] for t in mancanti))
             return
 
         self._log_clear()
-        self._log_write("info", f"Inizio: {len(files)} file · formato {opts['format']} · "
-                                f"risoluzione {opts['res']}\n")
+        self._log_write("info", tr("Starting: {0} files · format {1} · resolution {2}\n").format(
+            len(files), opts["format"], opts["res"]))
         self._stop_ev.clear()
         self._btn_start.configure(state="disabled")
         self._btn_stop.configure(state="normal")
         self._n_total, self._n_done = len(files), 0
         self._progress.configure(maximum=self._n_total, value=0)
-        self._lbl_stato.config(text=f"In corso… 0 di {self._n_total}")
+        self._lbl_stato.config(text=tr("Running… 0 of {0}").format(self._n_total))
         threading.Thread(target=worker,
                          args=(files, opts, self._tools, self._log_q, self._stop_ev),
                          daemon=True).start()
 
     def _interrompi(self):
         self._stop_ev.set()
-        self._lbl_stato.config(text="Interruzione…")
+        self._lbl_stato.config(text=tr("Stopping…"))
 
     # ------------------------------------------------------------------ log
     def _log_clear(self):
@@ -811,15 +813,15 @@ class App(tk.Tk):
                 if tag == "done":
                     self._btn_start.configure(state="normal")
                     self._btn_stop.configure(state="disabled")
-                    esito = "Completato" if self._n_done == self._n_total else "Interrotto"
-                    self._lbl_stato.config(text=f"{esito}: {self._n_done} di {self._n_total}")
+                    esito = tr("Completed") if self._n_done == self._n_total else tr("Stopped")
+                    self._lbl_stato.config(text=tr("{0}: {1} of {2}").format(esito, self._n_done, self._n_total))
                     for i in range(3):
                         self.after(i * 250, self.bell)
                 elif tag == "progress":
                     self._n_done = msg
                     self._progress.configure(value=msg)
-                    fase = "Interruzione…" if self._stop_ev.is_set() else "In corso…"
-                    self._lbl_stato.config(text=f"{fase} {msg} di {self._n_total}")
+                    fase = tr("Stopping…") if self._stop_ev.is_set() else tr("Running…")
+                    self._lbl_stato.config(text=tr("{0} {1} of {2}").format(fase, msg, self._n_total))
                 else:
                     self._log_write(tag, msg)
         except queue.Empty:

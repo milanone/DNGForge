@@ -13,6 +13,8 @@ import uuid
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
+from i18n import IT, LANGUAGES, language, set_language, tr
+
 import numpy as np
 import rawpy
 from PIL import Image
@@ -44,10 +46,10 @@ from PySide6.QtWidgets import (
     QProgressDialog,
 )
 from PySide6.QtGui import (
-    QPixmap, QAction, QPainter, QPen, QColor, QFont, QDoubleValidator, QIntValidator, QIcon,
+    QPixmap, QAction, QActionGroup, QPainter, QPen, QColor, QFont, QDoubleValidator, QIntValidator, QIcon,
     QPainterPath, QTransform,
 )
-from PySide6.QtCore import Qt, QTimer, Signal, QPointF, QRectF, QRect, QPoint, QSize, QThread
+from PySide6.QtCore import Qt, QTimer, Signal, QPointF, QRectF, QRect, QPoint, QSize, QThread, QTranslator, QLibraryInfo
 
 # Suppresses the transient console window Windows otherwise flashes open for every
 # subprocess.run() call to a console-subsystem executable (exiftool.exe, Adobe DNG
@@ -64,7 +66,17 @@ _NO_WINDOW_FLAGS = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # -XMP-crs:* edit-state tags, never anything identifying the editing app itself. "(Beta)" per
 # the user's own description of the current state of this project — not a tracked version
 # number (this project has none), just an honest status label.
+# Shown in the language just chosen, not in the running one.
+EN_NOTE = "The new language applies from the next start of DNGForge."
+IT_NOTE = IT[EN_NOTE]
 APP_SOFTWARE_NAME = "DNGForge (Beta)"
+
+# Set only in the PyInstaller build (build_exe.py): the folder of the bundled files. The bundled
+# exiftool goes first in PATH so that the batch converter, which looks it up there, finds it too.
+BUNDLE_DIR = getattr(sys, "_MEIPASS", None)
+BATCH_CONVERTER_FLAG = "--batch-converter"
+if BUNDLE_DIR:
+    os.environ["PATH"] = os.path.join(BUNDLE_DIR, "exiftool") + os.pathsep + os.environ.get("PATH", "")
 
 WB_PRESETS = {
     # name -> (temperature_K, tint)
@@ -230,7 +242,7 @@ def exposure_summary(metadata: dict) -> str:
         f"{shutter} s" if shutter else "\u2014 s",
         aperture or "f/\u2014",
         f"ISO {iso or '\u2014'}",
-        "Flash: " + ("\u2014" if not flash else "Yes" if fired else "No"),
+        "Flash: " + ("\u2014" if not flash else tr("Yes") if fired else tr("No")),
     ))
 
 
@@ -458,6 +470,8 @@ def _locate_exiftool() -> str | None:
     version-checking either way.
     """
     candidates = []
+    if BUNDLE_DIR:
+        candidates.append(os.path.join(BUNDLE_DIR, "exiftool", "exiftool.exe"))
     scoop_shim = os.path.expanduser(r"~\scoop\shims\exiftool.exe")
     if os.path.isfile(scoop_shim):
         candidates.append(scoop_shim)
@@ -1413,7 +1427,7 @@ class SliderNameLabel(QLabel):
         super().__init__(text)
         self._slider = slider
         self.setCursor(Qt.PointingHandCursor)
-        self.setToolTip("Click to adjust with the arrow keys")
+        self.setToolTip(tr('Click to adjust with the arrow keys'))
         slider.focusChanged.connect(self._mark)
 
     def _mark(self, active):
@@ -1435,6 +1449,27 @@ class NoWheelComboBox(QComboBox):
 
     def wheelEvent(self, event):
         event.ignore()
+
+    # Items are shown translated, while the program (and the XMP it writes) keeps using the
+    # English names: they are stored as item data, and the text methods work on them.
+    def addItem(self, text, userData=None):
+        super().addItem(tr(text), text if userData is None else userData)
+
+    def addItems(self, texts):
+        for text in texts:
+            self.addItem(text)
+
+    def currentText(self):
+        data = self.currentData()
+        return data if data is not None else super().currentText()
+
+    def findText(self, text, *args):
+        return self.findData(text)
+
+    def setCurrentText(self, text):
+        index = self.findData(text)
+        if index >= 0:
+            self.setCurrentIndex(index)
 
 
 class CollapsibleGroupBox(QGroupBox):
@@ -1684,10 +1719,10 @@ class FilmstripWidget(QWidget):
         photoActivated above); this is purely additive, the standard convention for a
         context menu rather than repurposing the primary click."""
         menu = QMenu(self)
-        save_action = menu.addAction("Save DNG")
-        save_all_action = menu.addAction("Save All Modified")
+        save_action = menu.addAction(tr('Save DNG'))
+        save_all_action = menu.addAction(tr('Save All Modified'))
         menu.addSeparator()  # away from Delete, a slip of the mouse apart otherwise
-        delete_action = menu.addAction("Delete Photo…")
+        delete_action = menu.addAction(tr('Delete Photo…'))
         chosen = menu.exec(btn.mapToGlobal(pos))
         if chosen == save_action:
             self.photoSaveRequested.emit(path)
@@ -2845,18 +2880,18 @@ def lensfun_lookup_with_status(metadata_values: dict) -> "tuple[dict | None, str
     "Lens Corrections" section for the underlying no-op-CLI story this label documents.
     """
     if not HAVE_LENSFUNPY:
-        return None, "lensfunpy non installato — nessuna correzione obiettivo disponibile"
+        return None, tr('lensfunpy not installed — no lens correction available')
     make = metadata_values.get("Make")
     model = metadata_values.get("Model")
     lens_hint = metadata_values.get("Lens")
     focal_str = metadata_values.get("Focal Length")
     aperture_str = metadata_values.get("Aperture")
     if not make or not model:
-        return None, "camera non identificata nei metadati EXIF"
+        return None, tr('camera not identified in the EXIF metadata')
     if not lens_hint or lens_hint == "—":
-        return None, "obiettivo non identificato nei metadati EXIF (Composite:LensID assente)"
+        return None, tr('lens not identified in the EXIF metadata (no Composite:LensID)')
     if not focal_str or not aperture_str:
-        return None, "lunghezza focale o apertura mancante nei metadati EXIF"
+        return None, tr('focal length or aperture missing from the EXIF metadata')
     try:
         focal = float(str(focal_str).split()[0])
         aperture_num_str = str(aperture_str)
@@ -2876,7 +2911,7 @@ def lensfun_lookup_with_status(metadata_values: dict) -> "tuple[dict | None, str
             return None, f"obiettivo \"{lens_hint}\" non presente nel database lensfun per questa camera"
         lens = lenses[0]
         correction = {"camera": cam, "lens": lens, "focal": focal, "aperture": aperture, "distance": 1000.0}
-        return correction, f"riconosciuto: {cam.model} + {lens.model}"
+        return correction, tr('recognised: {0} + {1}').format(cam.model, lens.model)
     except Exception:
         return None, "errore durante la ricerca nel database lensfun"
 
@@ -3055,7 +3090,7 @@ class HistogramWidget(QWidget):
         painter.drawRect(rect.adjusted(0, 0, -1, -1))
         if self._counts is None:
             painter.setPen(QColor(140, 140, 140))
-            painter.drawText(rect, Qt.AlignCenter, "Istogramma non disponibile")
+            painter.drawText(rect, Qt.AlignCenter, tr('Histogram not available'))
             painter.end()
             return
 
@@ -4059,13 +4094,8 @@ class DNGForge(QMainWindow):
         attempted, since the app genuinely cannot render anything without it.
         """
         QMessageBox.critical(
-            self, "Adobe DNG Converter Not Found",
-            "DNGForge requires Adobe DNG Converter: it's the only rendering engine this "
-            "app uses, there's no internal fallback algorithm anymore.\n\n"
-            "Paths checked:\n"
-            r"C:\Program Files\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe" "\n"
-            r"C:\Program Files (x86)\Adobe\Adobe DNG Converter\Adobe DNG Converter.exe" "\n\n"
-            "Install it (free, from Adobe) and restart DNGForge."
+            self, tr('Adobe DNG Converter Not Found'),
+            tr("DNGForge requires Adobe DNG Converter: it's the only rendering engine this app uses, there's no internal fallback algorithm anymore.\n\nPaths checked:\nC:\\Program Files\\Adobe\\Adobe DNG Converter\\Adobe DNG Converter.exe\nC:\\Program Files (x86)\\Adobe\\Adobe DNG Converter\\Adobe DNG Converter.exe\n\nInstall it (free, from Adobe) and restart DNGForge.")
         )
 
     # ---- UI ----
@@ -4086,47 +4116,47 @@ class DNGForge(QMainWindow):
         super().keyPressEvent(event)
 
     def _build_menu(self):
-        open_action = QAction("Open DNG…", self)
+        open_action = QAction(tr('Open DNG…'), self)
         open_action.setShortcut("Ctrl+O")
         open_action.triggered.connect(self.open_dng)
 
-        open_folder_action = QAction("Open Folder…", self)
+        open_folder_action = QAction(tr('Open Folder…'), self)
         open_folder_action.setShortcut("Ctrl+Shift+O")
         open_folder_action.triggered.connect(self.open_folder)
 
-        save_action = QAction("Save DNG", self)
+        save_action = QAction(tr('Save DNG'), self)
         save_action.setShortcut("Ctrl+S")
         save_action.triggered.connect(self.save_to_dng)
 
-        revert_action = QAction("Revert to Last Save", self)
+        revert_action = QAction(tr('Revert to Last Save'), self)
         revert_action.triggered.connect(self.revert_to_saved)
 
-        export_action = QAction("Export Preview as JPEG…", self)
+        export_action = QAction(tr('Export Preview as JPEG…'), self)
         export_action.setShortcut("Ctrl+E")
         export_action.triggered.connect(self.export_preview_jpeg)
 
-        batch_converter_action = QAction("Batch RAW Converter…", self)
+        batch_converter_action = QAction(tr('Batch RAW Converter…'), self)
         batch_converter_action.triggered.connect(self.open_batch_converter)
 
         # Close the currently open photo without quitting the app (distinct from Esci below)
         # — user-requested ("nel menu file vorrei un close (della foto) e un exit"), see
         # close_photo()'s own docstring.
-        close_photo_action = QAction("Close Photo", self)
+        close_photo_action = QAction(tr('Close Photo'), self)
         close_photo_action.setShortcut("Ctrl+W")
         close_photo_action.triggered.connect(self.close_photo)
 
         # Reuses self.close() → closeEvent(), so Esci gets the exact same unsaved-changes
         # confirmation the window's own × button/Alt+F4 already have, instead of duplicating
         # that logic here.
-        exit_action = QAction("Exit", self)
+        exit_action = QAction(tr('Exit'), self)
         exit_action.setShortcut("Ctrl+Q")
         exit_action.triggered.connect(self.close)
 
-        file_menu = self.menuBar().addMenu("File")
+        file_menu = self.menuBar().addMenu(tr('File'))
         file_menu.addAction(open_action)
         file_menu.addAction(open_folder_action)
         file_menu.addAction(save_action)
-        save_all_action = QAction("Save All Modified", self)
+        save_all_action = QAction(tr('Save All Modified'), self)
         save_all_action.setShortcut("Ctrl+Shift+S")
         save_all_action.triggered.connect(self.save_all_modified)
         file_menu.addAction(save_all_action)
@@ -4139,24 +4169,24 @@ class DNGForge(QMainWindow):
         file_menu.addSeparator()
         file_menu.addAction(exit_action)
 
-        undo_action = QAction("Undo", self)
+        undo_action = QAction(tr('Undo'), self)
         undo_action.setShortcut("Ctrl+Z")
         undo_action.triggered.connect(self.undo)
 
-        redo_action = QAction("Redo", self)
+        redo_action = QAction(tr('Redo'), self)
         redo_action.setShortcut("Ctrl+Y")
         redo_action.triggered.connect(self.redo)
 
-        copy_settings_action = QAction("Copy Settings", self)
+        copy_settings_action = QAction(tr('Copy Settings'), self)
         copy_settings_action.setShortcut("Ctrl+Alt+C")  # same shortcut real Lightroom uses
         copy_settings_action.triggered.connect(self.copy_settings)
 
-        self.paste_settings_action = QAction("Paste Settings", self)
+        self.paste_settings_action = QAction(tr('Paste Settings'), self)
         self.paste_settings_action.setShortcut("Ctrl+Alt+V")  # ditto
         self.paste_settings_action.triggered.connect(self.paste_settings)
         self.paste_settings_action.setEnabled(False)  # nothing copied yet this session
 
-        edit_menu = self.menuBar().addMenu("Edit")
+        edit_menu = self.menuBar().addMenu(tr('Edit'))
         edit_menu.addAction(undo_action)
         edit_menu.addAction(redo_action)
         edit_menu.addSeparator()
@@ -4166,35 +4196,50 @@ class DNGForge(QMainWindow):
         for text, shortcut, turns in (("Rotate 90\u00b0 Left", "Ctrl+[", -1),
                                       ("Rotate 90\u00b0 Right", "Ctrl+]", 1),
                                       ("Rotate 180\u00b0", "", 2)):
-            action = QAction(text, self)
+            action = QAction(tr(text), self)
             action.setShortcut(shortcut)
             action.triggered.connect(lambda checked=False, t=turns: self.rotate_photo(t))
             edit_menu.addAction(action)
 
-        zoom_in_action = QAction("Zoom In", self)
+        zoom_in_action = QAction(tr('Zoom In'), self)
         zoom_in_action.setShortcut("Ctrl+=")
         zoom_in_action.triggered.connect(lambda: self._zoom_step(1))
 
-        zoom_out_action = QAction("Zoom Out", self)
+        zoom_out_action = QAction(tr('Zoom Out'), self)
         zoom_out_action.setShortcut("Ctrl+-")
         zoom_out_action.triggered.connect(lambda: self._zoom_step(-1))
 
-        zoom_fit_action = QAction("Zoom to Fit", self)
+        zoom_fit_action = QAction(tr('Zoom to Fit'), self)
         zoom_fit_action.setShortcut("Ctrl+0")
         zoom_fit_action.triggered.connect(lambda: self._set_zoom_level(None))
 
-        zoom_100_action = QAction("Zoom 100%", self)
+        zoom_100_action = QAction(tr('Zoom 100%'), self)
         zoom_100_action.setShortcut("Ctrl+1")
         zoom_100_action.triggered.connect(lambda: self._set_zoom_level(1.0))
 
-        view_menu = self.menuBar().addMenu("View")
+        view_menu = self.menuBar().addMenu(tr('View'))
+        language_menu = view_menu.addMenu(tr("Language"))
+        group = QActionGroup(self)
+        for code, name in LANGUAGES.items():
+            action = QAction(name, self)
+            action.setCheckable(True)
+            action.setChecked(code == language())
+            action.triggered.connect(lambda checked=False, c=code: self._choose_language(c))
+            group.addAction(action)
+            language_menu.addAction(action)
+        view_menu.addSeparator()
         view_menu.addAction(zoom_in_action)
         view_menu.addAction(zoom_out_action)
         view_menu.addAction(zoom_fit_action)
         view_menu.addAction(zoom_100_action)
 
+    def _choose_language(self, code):
+        set_language(code)
+        if code != language():
+            QMessageBox.information(self, "DNGForge", IT_NOTE if code == "it" else EN_NOTE)
+
     def _build_ui(self):
-        self.image_label = ImageLabel("Open a DNG file (File → Open DNG…)")
+        self.image_label = ImageLabel(tr('Open a DNG file (File → Open DNG…)'))
         self.image_label.setAlignment(Qt.AlignCenter)
         self.image_label.setMinimumSize(200, 200)
         self.image_label.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
@@ -4232,7 +4277,7 @@ class DNGForge(QMainWindow):
         self.zoom_combo = NoWheelComboBox()
         self.zoom_combo.addItems([self._zoom_label(p) for p in self.ZOOM_PRESETS])
         self.zoom_combo.currentIndexChanged.connect(self._on_zoom_combo_changed)
-        self.zoom_select_btn = QPushButton("🔍 Select Area")
+        self.zoom_select_btn = QPushButton(tr('🔍 Select Area'))
         self.zoom_select_btn.setCheckable(True)
         self.zoom_select_btn.clicked.connect(self._toggle_zoom_select)
         zoom_bar.addWidget(zoom_out_btn)
@@ -4245,11 +4290,10 @@ class DNGForge(QMainWindow):
         # compare "what the file actually looked like before editing" (user-requested,
         # explicitly on/off toggle logic like a before/after view) — see
         # _toggle_default_preview()/_start_default_preview_render().
-        self.default_preview_btn = QPushButton("👁 Default")
+        self.default_preview_btn = QPushButton(tr('👁 Default'))
         self.default_preview_btn.setCheckable(True)
         self.default_preview_btn.setToolTip(
-            "Shows the preview with every control at its default value "
-            "(crop/straighten excluded, kept as-is) — on/off"
+            tr('Shows the preview with every control at its default value (crop/straighten excluded, kept as-is) — on/off')
         )
         self.default_preview_btn.clicked.connect(self._toggle_default_preview)
         zoom_bar.addWidget(self.default_preview_btn)
@@ -4259,21 +4303,19 @@ class DNGForge(QMainWindow):
         # AsShotNeutral, Make/Model/Lens, ...) are two genuinely different kinds of tags, so one
         # combined dump was conflating two questions ("what did I edit" vs "what does the camera
         # say about this shot") into one. See _show_xmp_info()/_show_exif_info().
-        self.info_xmp_btn = QPushButton("ⓘ XMP")
-        self.info_xmp_btn.setToolTip("Shows the -XMP-crs:* tags (the editing 'recipe') saved in the file")
+        self.info_xmp_btn = QPushButton(tr('ⓘ XMP'))
+        self.info_xmp_btn.setToolTip(tr("Shows the -XMP-crs:* tags (the editing 'recipe') saved in the file"))
         self.info_xmp_btn.clicked.connect(self._show_xmp_info)
         zoom_bar.addWidget(self.info_xmp_btn)
-        self.info_exif_btn = QPushButton("ⓘ EXIF")
+        self.info_exif_btn = QPushButton(tr('ⓘ EXIF'))
         self.info_exif_btn.setToolTip(
-            "Shows the EXIF tags (camera capture/calibration data: ColorMatrix, "
-            "AsShotNeutral, Make/Model/Lens, ...) saved in the file"
+            tr('Shows the EXIF tags (camera capture/calibration data: ColorMatrix, AsShotNeutral, Make/Model/Lens, ...) saved in the file')
         )
         self.info_exif_btn.clicked.connect(self._show_exif_info)
         zoom_bar.addWidget(self.info_exif_btn)
-        self.info_metadata_btn = QPushButton("ⓘ Metadata")
+        self.info_metadata_btn = QPushButton(tr('ⓘ Metadata'))
         self.info_metadata_btn.setToolTip(
-            "Shows the read-only metadata fields (dimensions, exposure, ISO, "
-            "camera/lens, ...) — formerly the sidebar's own 'Metadata' panel"
+            tr("Shows the read-only metadata fields (dimensions, exposure, ISO, camera/lens, ...) — formerly the sidebar's own 'Metadata' panel")
         )
         self.info_metadata_btn.clicked.connect(self._show_metadata_info)
         zoom_bar.addWidget(self.info_metadata_btn)
@@ -4291,18 +4333,18 @@ class DNGForge(QMainWindow):
         controls_scroll.setFixedWidth(340)
 
         # Outside the scroll area so the button stays visible whatever section is scrolled to.
-        self.batch_converter_btn = QPushButton("Batch RAW Converter…")
+        self.batch_converter_btn = QPushButton(tr('Batch RAW Converter…'))
         self.batch_converter_btn.setToolTip(
-            "Opens the batch NEF/DNG converter in its own window, starting in the current folder"
+            tr('Opens the batch NEF/DNG converter in its own window, starting in the current folder')
         )
         self.batch_converter_btn.clicked.connect(self.open_batch_converter)
         # The same Save as at the bottom of the panel, here without having to scroll to it.
-        self.save_top_btn = QPushButton("Save DNG")
-        self.save_top_btn.setToolTip("Writes the edits and the new preview into the DNG (Ctrl+S)")
+        self.save_top_btn = QPushButton(tr('Save DNG'))
+        self.save_top_btn.setToolTip(tr('Writes the edits and the new preview into the DNG (Ctrl+S)'))
         self.save_top_btn.clicked.connect(self.save_to_dng)
         top_row = QHBoxLayout()
-        self.save_all_btn = QPushButton("Save All")
-        self.save_all_btn.setToolTip("Saves every modified photo, the ones with a red dot (Ctrl+Shift+S)")
+        self.save_all_btn = QPushButton(tr('Save All'))
+        self.save_all_btn.setToolTip(tr('Saves every modified photo, the ones with a red dot (Ctrl+Shift+S)'))
         self.save_all_btn.clicked.connect(self.save_all_modified)
         top_row.addWidget(self.save_top_btn)
         top_row.addWidget(self.save_all_btn)
@@ -4337,7 +4379,7 @@ class DNGForge(QMainWindow):
         central_layout.addWidget(self.filmstrip)
 
         self.setCentralWidget(central)
-        self.statusBar().showMessage("Ready")
+        self.statusBar().showMessage(tr('Ready'))
 
     def _build_controls(self):
         """Panel structure mirrors real Lightroom's actual Develop-panel boundaries — user-
@@ -4386,11 +4428,11 @@ class DNGForge(QMainWindow):
         # Presence into one single panel; none of the four are independently collapsible
         # there, so none are here either — this outer box is the only collapse toggle.
         # ================================================================
-        basic_group = CollapsibleGroupBox("Basic", start_expanded=True)
+        basic_group = CollapsibleGroupBox(tr('Basic'), start_expanded=True)
         basic_layout = QVBoxLayout(basic_group)
 
         # Profile
-        profile_group = QGroupBox("Profile")
+        profile_group = QGroupBox(tr('Profile'))
         profile_layout = QVBoxLayout(profile_group)
         self.profile_combo = NoWheelComboBox()
         self.profile_combo.addItems([
@@ -4410,7 +4452,7 @@ class DNGForge(QMainWindow):
         # ("sposta crop straighten subito sopra white balance perché è una delle prime
         # operazioni che si fa"): straightening/cropping the frame is naturally done before
         # judging white balance/tone on the final framing, not after.
-        crop_group = QGroupBox("Crop & Straighten")
+        crop_group = QGroupBox(tr('Crop & Straighten'))
         crop_layout = QVBoxLayout(crop_group)
 
         # Single "Crop" toggle, Lightroom-style (like pressing R): checking it *enters*
@@ -4422,10 +4464,10 @@ class DNGForge(QMainWindow):
         # and gradient filters already use, chosen after the user tried a single
         # enable/disable button and found it confusingly discarded their crop on re-check).
         crop_buttons = QHBoxLayout()
-        self.crop_enable_btn = QPushButton("Crop")
+        self.crop_enable_btn = QPushButton(tr('Crop'))
         self.crop_enable_btn.setCheckable(True)
         self.crop_enable_btn.clicked.connect(self._toggle_crop_enable)
-        self.crop_reset_btn = QPushButton("Reset")
+        self.crop_reset_btn = QPushButton(tr('Reset'))
         self.crop_reset_btn.setVisible(False)
         self.crop_reset_btn.clicked.connect(self._reset_crop)
         crop_buttons.addWidget(self.crop_enable_btn)
@@ -4433,10 +4475,10 @@ class DNGForge(QMainWindow):
         crop_layout.addLayout(crop_buttons)
 
         # Straightening needs no Crop mode: both controls are always there.
-        self.straighten_btn = QPushButton("Straighten (draw line)")
+        self.straighten_btn = QPushButton(tr('Straighten (draw line)'))
         self.straighten_btn.setCheckable(True)
         self.straighten_btn.setToolTip(
-            "Drag on the image along something that should be horizontal or vertical (Esc cancels)")
+            tr('Drag on the image along something that should be horizontal or vertical (Esc cancels)'))
         self.straighten_btn.toggled.connect(self._on_straighten_toggled)
         crop_layout.addWidget(self.straighten_btn)
 
@@ -4445,7 +4487,7 @@ class DNGForge(QMainWindow):
                                  ("\u27f3 90\u00b0", "Rotate 90\u00b0 right (Ctrl+])", 1),
                                  ("180\u00b0", "Rotate 180\u00b0", 2)):
             button = QPushButton(text)
-            button.setToolTip(tip)
+            button.setToolTip(tr(tip))
             button.clicked.connect(lambda checked=False, t=turns: self.rotate_photo(t))
             rotate_row.addWidget(button)
         crop_layout.addLayout(rotate_row)
@@ -4457,7 +4499,7 @@ class DNGForge(QMainWindow):
         self.crop_aspect_combo.addItems(list(CROP_ASPECT_RATIOS.keys()))
         self.crop_aspect_combo.currentIndexChanged.connect(self._on_crop_aspect_changed)
         cc_layout.addWidget(self.crop_aspect_combo)
-        self.crop_rotation_slider = Slider("Rotation", -45, 45, 0, step=0.1, decimals=1,
+        self.crop_rotation_slider = Slider(tr('Rotation'), -45, 45, 0, step=0.1, decimals=1,
                                             on_change=self._on_crop_rotation_changed)
         self.crop_controls.setVisible(False)
         crop_layout.addWidget(self.crop_controls)
@@ -4466,7 +4508,7 @@ class DNGForge(QMainWindow):
         basic_layout.addWidget(crop_group)
 
         # White Balance
-        wb_group = QGroupBox("White Balance")
+        wb_group = QGroupBox(tr('White Balance'))
         wb_layout = QVBoxLayout(wb_group)
 
         self.wb_mode = NoWheelComboBox()
@@ -4477,13 +4519,13 @@ class DNGForge(QMainWindow):
         self.wb_mode.currentIndexChanged.connect(self._on_wb_mode_changed)
         wb_layout.addWidget(self.wb_mode)
 
-        self.temp_slider = Slider("Temperature", 2000, 12000, 5500, step=50, on_change=self._on_wb_slider_changed,
+        self.temp_slider = Slider(tr('Temperature'), 2000, 12000, 5500, step=50, on_change=self._on_wb_slider_changed,
                                   arrow_steps=(10, 100))
-        self.tint_slider = Slider("Tint", -150, 150, 0, on_change=self._on_wb_slider_changed)
+        self.tint_slider = Slider(tr('Tint'), -150, 150, 0, on_change=self._on_wb_slider_changed)
         wb_layout.addWidget(self.temp_slider)
         wb_layout.addWidget(self.tint_slider)
 
-        self.wb_picker_btn = QPushButton("Pick White Balance")
+        self.wb_picker_btn = QPushButton(tr('Pick White Balance'))
         self.wb_picker_btn.setCheckable(True)
         self.wb_picker_btn.clicked.connect(self._toggle_wb_picker)
         wb_layout.addWidget(self.wb_picker_btn)
@@ -4502,16 +4544,16 @@ class DNGForge(QMainWindow):
         # — AutoTone is a single XMP concept covering the whole basic recipe (Adobe computes
         # Exposure2012/Contrast2012 too, not just Highlights/Shadows/Whites/Blacks), a tag-
         # level fact that doesn't change just because the UI groups them differently now.
-        basic_corrections_group = QGroupBox("Basic Corrections")
+        basic_corrections_group = QGroupBox(tr('Basic Corrections'))
         basic_corrections_layout = QVBoxLayout(basic_corrections_group)
-        self.exposure_slider = Slider("Exposure", -5, 5, 0, decimals=2, on_change=self._schedule_update)
-        self.contrast_slider = Slider("Contrast", -100, 100, 0, on_change=self._schedule_update)
+        self.exposure_slider = Slider(tr('Exposure'), -5, 5, 0, decimals=2, on_change=self._schedule_update)
+        self.contrast_slider = Slider(tr('Contrast'), -100, 100, 0, on_change=self._schedule_update)
         for s in (self.exposure_slider, self.contrast_slider):
             basic_corrections_layout.addWidget(s)
         basic_layout.addWidget(basic_corrections_group)
 
         # Tone
-        tone_group = QGroupBox("Tone")
+        tone_group = QGroupBox(tr('Tone'))
         tone_layout = QVBoxLayout(tone_group)
 
         self.tone_mode = NoWheelComboBox()
@@ -4520,22 +4562,22 @@ class DNGForge(QMainWindow):
         self.tone_mode.currentIndexChanged.connect(self._on_tone_mode_changed)
         tone_layout.addWidget(self.tone_mode)
 
-        self.highlights_slider = Slider("Highlights", -100, 100, 0, on_change=self._on_tone_slider_changed)
-        self.shadows_slider = Slider("Shadows", -100, 100, 0, on_change=self._on_tone_slider_changed)
-        self.whites_slider = Slider("Whites", -100, 100, 0, on_change=self._on_tone_slider_changed)
-        self.blacks_slider = Slider("Blacks", -100, 100, 0, on_change=self._on_tone_slider_changed)
+        self.highlights_slider = Slider(tr('Highlights'), -100, 100, 0, on_change=self._on_tone_slider_changed)
+        self.shadows_slider = Slider(tr('Shadows'), -100, 100, 0, on_change=self._on_tone_slider_changed)
+        self.whites_slider = Slider(tr('Whites'), -100, 100, 0, on_change=self._on_tone_slider_changed)
+        self.blacks_slider = Slider(tr('Blacks'), -100, 100, 0, on_change=self._on_tone_slider_changed)
         for s in (self.highlights_slider, self.shadows_slider, self.whites_slider, self.blacks_slider):
             tone_layout.addWidget(s)
         basic_layout.addWidget(tone_group)
 
         # Presence
-        presence_group = QGroupBox("Presence")
+        presence_group = QGroupBox(tr('Presence'))
         presence_layout = QVBoxLayout(presence_group)
-        self.texture_slider = Slider("Texture", -100, 100, 0, on_change=self._schedule_update)
-        self.clarity_slider = Slider("Clarity", -100, 100, 0, on_change=self._schedule_update)
-        self.dehaze_slider = Slider("Dehaze", -100, 100, 0, on_change=self._schedule_update)
-        self.vibrance_slider = Slider("Vibrance", -100, 100, 0, on_change=self._schedule_update)
-        self.saturation_slider = Slider("Saturation", -100, 100, 0, on_change=self._schedule_update)
+        self.texture_slider = Slider(tr('Texture'), -100, 100, 0, on_change=self._schedule_update)
+        self.clarity_slider = Slider(tr('Clarity'), -100, 100, 0, on_change=self._schedule_update)
+        self.dehaze_slider = Slider(tr('Dehaze'), -100, 100, 0, on_change=self._schedule_update)
+        self.vibrance_slider = Slider(tr('Vibrance'), -100, 100, 0, on_change=self._schedule_update)
+        self.saturation_slider = Slider(tr('Saturation'), -100, 100, 0, on_change=self._schedule_update)
         for s in (self.texture_slider, self.clarity_slider, self.dehaze_slider,
                   self.vibrance_slider, self.saturation_slider):
             presence_layout.addWidget(s)
@@ -4551,10 +4593,10 @@ class DNGForge(QMainWindow):
         # CollapsibleGroupBox so it keeps starting collapsed within this panel, same as
         # before the merge (see this method's own docstring for why nesting works).
         # ================================================================
-        curve_panel_group = CollapsibleGroupBox("Tone Curve", start_expanded=True)
+        curve_panel_group = CollapsibleGroupBox(tr('Tone Curve'), start_expanded=True)
         curve_panel_layout = QVBoxLayout(curve_panel_group)
 
-        curve_group = QGroupBox("Point Curve")
+        curve_group = QGroupBox(tr('Point Curve'))
         curve_layout = QVBoxLayout(curve_group)
         self.curve_combo = NoWheelComboBox()
         self.curve_combo.addItems(list(CURVE_PRESETS.keys()))
@@ -4566,7 +4608,7 @@ class DNGForge(QMainWindow):
         self.curve_editor.curveChanged.connect(self._schedule_update)
         curve_layout.addWidget(self.curve_editor)
 
-        self.curve_reset_btn = QPushButton("Reset Curve")
+        self.curve_reset_btn = QPushButton(tr('Reset Curve'))
         self.curve_reset_btn.setVisible(False)
         self.curve_reset_btn.clicked.connect(self.curve_editor.reset)
         curve_layout.addWidget(self.curve_reset_btn)
@@ -4578,15 +4620,15 @@ class DNGForge(QMainWindow):
         # convention) — confirmed against XMP.pm and cross-checked with DSC_6751.dng,
         # which also confirms the 3 split points default to 25/50/75, not 0: they're
         # meaningful position markers even in an otherwise-untouched state.
-        parametric_group = CollapsibleGroupBox("Parametric", start_expanded=False)
+        parametric_group = CollapsibleGroupBox(tr('Parametric'), start_expanded=False)
         parametric_layout = QVBoxLayout(parametric_group)
-        self.parametric_highlights_slider = Slider("Highlights", -100, 100, 0, on_change=self._schedule_update)
-        self.parametric_lights_slider = Slider("Lights", -100, 100, 0, on_change=self._schedule_update)
-        self.parametric_darks_slider = Slider("Darks", -100, 100, 0, on_change=self._schedule_update)
-        self.parametric_shadows_slider = Slider("Shadows", -100, 100, 0, on_change=self._schedule_update)
-        self.parametric_shadow_split_slider = Slider("Shadow Split", 0, 100, 25, on_change=self._schedule_update)
-        self.parametric_midtone_split_slider = Slider("Midtone Split", 0, 100, 50, on_change=self._schedule_update)
-        self.parametric_highlight_split_slider = Slider("Highlight Split", 0, 100, 75, on_change=self._schedule_update)
+        self.parametric_highlights_slider = Slider(tr('Highlights'), -100, 100, 0, on_change=self._schedule_update)
+        self.parametric_lights_slider = Slider(tr('Lights'), -100, 100, 0, on_change=self._schedule_update)
+        self.parametric_darks_slider = Slider(tr('Darks'), -100, 100, 0, on_change=self._schedule_update)
+        self.parametric_shadows_slider = Slider(tr('Shadows'), -100, 100, 0, on_change=self._schedule_update)
+        self.parametric_shadow_split_slider = Slider(tr('Shadow Split'), 0, 100, 25, on_change=self._schedule_update)
+        self.parametric_midtone_split_slider = Slider(tr('Midtone Split'), 0, 100, 50, on_change=self._schedule_update)
+        self.parametric_highlight_split_slider = Slider(tr('Highlight Split'), 0, 100, 75, on_change=self._schedule_update)
         for s in (self.parametric_highlights_slider, self.parametric_lights_slider,
                   self.parametric_darks_slider, self.parametric_shadows_slider,
                   self.parametric_shadow_split_slider, self.parametric_midtone_split_slider,
@@ -4605,7 +4647,7 @@ class DNGForge(QMainWindow):
         # _update_hsl_bw_content_visibility() for the swap logic and why it also needs to
         # run after this panel's own expand/collapse, not only on the checkbox itself.
         # ================================================================
-        self.hsl_group = CollapsibleGroupBox("HSL / Color", start_expanded=False)
+        self.hsl_group = CollapsibleGroupBox(tr('HSL / Color'), start_expanded=False)
         hsl_outer_layout = QVBoxLayout(self.hsl_group)
 
         # Black & White (roadmap item 16) — a standalone treatment toggle, independent of
@@ -4615,7 +4657,7 @@ class DNGForge(QMainWindow):
         # is just a second, independent way to set the same flag, exactly like real Lightroom
         # has both a profile-driven and a treatment-button-driven path to the same tag. See
         # _build_xmp_crs_args() for how the two are reconciled on write.
-        self.bw_checkbox = QCheckBox("Convert to Black & White")
+        self.bw_checkbox = QCheckBox(tr('Convert to Black & White'))
         self.bw_checkbox.toggled.connect(self._on_bw_toggled)
         hsl_outer_layout.addWidget(self.bw_checkbox)
 
@@ -4634,20 +4676,20 @@ class DNGForge(QMainWindow):
             ("Saturation", self.hsl_saturation_sliders),
             ("Luminance", self.hsl_luminance_sliders),
         ):
-            sub_group = QGroupBox(title)
+            sub_group = QGroupBox(tr(title))
             sub_layout = QVBoxLayout(sub_group)
             for color in HSL_COLORS:
-                s = Slider(color, -100, 100, 0, on_change=self._schedule_update)
+                s = Slider(tr(color), -100, 100, 0, on_change=self._schedule_update)
                 store[color] = s
                 sub_layout.addWidget(s)
             hsl_color_layout.addWidget(sub_group)
         hsl_outer_layout.addWidget(self.hsl_color_content)
 
-        self.gray_mixer_group = QGroupBox("Gray Mixer")
+        self.gray_mixer_group = QGroupBox(tr('Gray Mixer'))
         gray_mixer_layout = QVBoxLayout(self.gray_mixer_group)
         self.gray_mixer_sliders = {}
         for color in HSL_COLORS:
-            s = Slider(color, -100, 100, 0, on_change=self._schedule_update)
+            s = Slider(tr(color), -100, 100, 0, on_change=self._schedule_update)
             self.gray_mixer_sliders[color] = s
             gray_mixer_layout.addWidget(s)
         hsl_outer_layout.addWidget(self.gray_mixer_group)
@@ -4663,13 +4705,13 @@ class DNGForge(QMainWindow):
         # Split Toning — unchanged, single panel already matching Lightroom's real
         # structure (Color Grading in modern Lightroom reuses these exact same tags).
         # ================================================================
-        split_group = CollapsibleGroupBox("Split Toning", start_expanded=False)
+        split_group = CollapsibleGroupBox(tr('Split Toning'), start_expanded=False)
         split_layout = QVBoxLayout(split_group)
-        self.split_shadow_hue_slider = Slider("Shadow Hue", 0, 360, 0, on_change=self._schedule_update)
-        self.split_shadow_sat_slider = Slider("Shadow Saturation", 0, 100, 0, on_change=self._schedule_update)
-        self.split_highlight_hue_slider = Slider("Highlight Hue", 0, 360, 0, on_change=self._schedule_update)
-        self.split_highlight_sat_slider = Slider("Highlight Saturation", 0, 100, 0, on_change=self._schedule_update)
-        self.split_balance_slider = Slider("Balance", -100, 100, 0, on_change=self._schedule_update)
+        self.split_shadow_hue_slider = Slider(tr('Shadow Hue'), 0, 360, 0, on_change=self._schedule_update)
+        self.split_shadow_sat_slider = Slider(tr('Shadow Saturation'), 0, 100, 0, on_change=self._schedule_update)
+        self.split_highlight_hue_slider = Slider(tr('Highlight Hue'), 0, 360, 0, on_change=self._schedule_update)
+        self.split_highlight_sat_slider = Slider(tr('Highlight Saturation'), 0, 100, 0, on_change=self._schedule_update)
+        self.split_balance_slider = Slider(tr('Balance'), -100, 100, 0, on_change=self._schedule_update)
         for s in (self.split_shadow_hue_slider, self.split_shadow_sat_slider,
                   self.split_highlight_hue_slider, self.split_highlight_sat_slider,
                   self.split_balance_slider):
@@ -4683,7 +4725,7 @@ class DNGForge(QMainWindow):
         # Defringe stays its own nested CollapsibleGroupBox so it keeps starting collapsed
         # within this panel, same as before the merge.
         # ================================================================
-        detail_group = CollapsibleGroupBox("Detail", start_expanded=True)
+        detail_group = CollapsibleGroupBox(tr('Detail'), start_expanded=True)
         detail_layout = QVBoxLayout(detail_group)
 
         # Sharpening + Noise Reduction — restructured into Lightroom's real two-group,
@@ -4694,25 +4736,25 @@ class DNGForge(QMainWindow):
         # LuminanceNoiseReduction*/ColorNoiseReduction*), and SharpenRadius's real-world
         # value cross-checked against the genuine Lightroom-saved DSC_6751.dng (+1.0 —
         # matches the domain-mandated default chosen below, not an arbitrary number).
-        sharpen_group = QGroupBox("Sharpening")
+        sharpen_group = QGroupBox(tr('Sharpening'))
         sharpen_layout = QVBoxLayout(sharpen_group)
-        self.sharpness_slider = Slider("Amount", 0, 150, 0, on_change=self._schedule_update)
-        self.sharpen_radius_slider = Slider("Radius", 0.5, 3.0, 1.0, decimals=1, on_change=self._schedule_update)
-        self.sharpen_detail_slider = Slider("Detail", 0, 100, 0, on_change=self._schedule_update)
-        self.sharpen_masking_slider = Slider("Masking", 0, 100, 0, on_change=self._schedule_update)
+        self.sharpness_slider = Slider(tr('Amount'), 0, 150, 0, on_change=self._schedule_update)
+        self.sharpen_radius_slider = Slider(tr('Radius'), 0.5, 3.0, 1.0, decimals=1, on_change=self._schedule_update)
+        self.sharpen_detail_slider = Slider(tr('Detail'), 0, 100, 0, on_change=self._schedule_update)
+        self.sharpen_masking_slider = Slider(tr('Masking'), 0, 100, 0, on_change=self._schedule_update)
         for s in (self.sharpness_slider, self.sharpen_radius_slider,
                   self.sharpen_detail_slider, self.sharpen_masking_slider):
             sharpen_layout.addWidget(s)
         detail_layout.addWidget(sharpen_group)
 
-        noise_group = QGroupBox("Noise Reduction")
+        noise_group = QGroupBox(tr('Noise Reduction'))
         noise_layout = QVBoxLayout(noise_group)
-        self.luminance_nr_slider = Slider("Luminance", 0, 100, 0, on_change=self._schedule_update)
-        self.luminance_nr_detail_slider = Slider("Luminance Detail", 0, 100, 0, on_change=self._schedule_update)
-        self.luminance_nr_contrast_slider = Slider("Luminance Contrast", 0, 100, 0, on_change=self._schedule_update)
-        self.color_nr_slider = Slider("Color", 0, 100, 0, on_change=self._schedule_update)
-        self.color_nr_detail_slider = Slider("Color Detail", 0, 100, 0, on_change=self._schedule_update)
-        self.color_nr_smoothness_slider = Slider("Color Smoothness", 0, 100, 0, on_change=self._schedule_update)
+        self.luminance_nr_slider = Slider(tr('Luminance'), 0, 100, 0, on_change=self._schedule_update)
+        self.luminance_nr_detail_slider = Slider(tr('Luminance Detail'), 0, 100, 0, on_change=self._schedule_update)
+        self.luminance_nr_contrast_slider = Slider(tr('Luminance Contrast'), 0, 100, 0, on_change=self._schedule_update)
+        self.color_nr_slider = Slider(tr('Color'), 0, 100, 0, on_change=self._schedule_update)
+        self.color_nr_detail_slider = Slider(tr('Color Detail'), 0, 100, 0, on_change=self._schedule_update)
+        self.color_nr_smoothness_slider = Slider(tr('Color Smoothness'), 0, 100, 0, on_change=self._schedule_update)
         for s in (self.luminance_nr_slider, self.luminance_nr_detail_slider, self.luminance_nr_contrast_slider,
                   self.color_nr_slider, self.color_nr_detail_slider, self.color_nr_smoothness_slider):
             noise_layout.addWidget(s)
@@ -4723,14 +4765,14 @@ class DNGForge(QMainWindow):
         # default to 30/70 (Purple) and 40/60 (Green), not 0 — real, meaningful hue-band
         # defaults confirmed directly from DSC_6751.dng's own untouched values, not
         # guessed placeholders.
-        defringe_group = CollapsibleGroupBox("Defringe", start_expanded=False)
+        defringe_group = CollapsibleGroupBox(tr('Defringe'), start_expanded=False)
         defringe_layout = QVBoxLayout(defringe_group)
-        self.defringe_purple_amount_slider = Slider("Purple Amount", 0, 20, 0, on_change=self._schedule_update)
-        self.defringe_purple_hue_lo_slider = Slider("Purple Hue Lo", 0, 100, 30, on_change=self._schedule_update)
-        self.defringe_purple_hue_hi_slider = Slider("Purple Hue Hi", 0, 100, 70, on_change=self._schedule_update)
-        self.defringe_green_amount_slider = Slider("Green Amount", 0, 20, 0, on_change=self._schedule_update)
-        self.defringe_green_hue_lo_slider = Slider("Green Hue Lo", 0, 100, 40, on_change=self._schedule_update)
-        self.defringe_green_hue_hi_slider = Slider("Green Hue Hi", 0, 100, 60, on_change=self._schedule_update)
+        self.defringe_purple_amount_slider = Slider(tr('Purple Amount'), 0, 20, 0, on_change=self._schedule_update)
+        self.defringe_purple_hue_lo_slider = Slider(tr('Purple Hue Lo'), 0, 100, 30, on_change=self._schedule_update)
+        self.defringe_purple_hue_hi_slider = Slider(tr('Purple Hue Hi'), 0, 100, 70, on_change=self._schedule_update)
+        self.defringe_green_amount_slider = Slider(tr('Green Amount'), 0, 20, 0, on_change=self._schedule_update)
+        self.defringe_green_hue_lo_slider = Slider(tr('Green Hue Lo'), 0, 100, 40, on_change=self._schedule_update)
+        self.defringe_green_hue_hi_slider = Slider(tr('Green Hue Hi'), 0, 100, 60, on_change=self._schedule_update)
         for s in (self.defringe_purple_amount_slider, self.defringe_purple_hue_lo_slider,
                   self.defringe_purple_hue_hi_slider, self.defringe_green_amount_slider,
                   self.defringe_green_hue_lo_slider, self.defringe_green_hue_hi_slider):
@@ -4749,11 +4791,11 @@ class DNGForge(QMainWindow):
         # lensfunpy after Adobe's own render — see compute_lensfun_correction()/
         # _apply_lensfun_correction() and CLAUDE.md's "Lens Corrections: local lensfunpy-based
         # rendering" for the implementation.
-        lens_group = QGroupBox("Lens Corrections")
+        lens_group = QGroupBox(tr('Lens Corrections'))
         lens_layout = QVBoxLayout(lens_group)
-        self.lens_profile_checkbox = QCheckBox("Enable Profile Corrections")
+        self.lens_profile_checkbox = QCheckBox(tr('Enable Profile Corrections'))
         self.lens_profile_checkbox.toggled.connect(self._schedule_update)
-        self.lateral_ca_checkbox = QCheckBox("Remove Chromatic Aberration")
+        self.lateral_ca_checkbox = QCheckBox(tr('Remove Chromatic Aberration'))
         self.lateral_ca_checkbox.toggled.connect(self._schedule_update)
         lens_layout.addWidget(self.lens_profile_checkbox)
         lens_layout.addWidget(self.lateral_ca_checkbox)
@@ -4773,22 +4815,22 @@ class DNGForge(QMainWindow):
         # stays its own nested CollapsibleGroupBox so it keeps starting collapsed within
         # this panel, same as before the merge.
         # ================================================================
-        effects_group = CollapsibleGroupBox("Effects", start_expanded=True)
+        effects_group = CollapsibleGroupBox(tr('Effects'), start_expanded=True)
         effects_layout = QVBoxLayout(effects_group)
 
         # Post-Crop Vignette (roadmap item 15) — plus one Style combo
         # (crs:PostCropVignetteStyle is an int enum, see VIGNETTE_STYLE_VALUES).
-        vignette_group = CollapsibleGroupBox("Post-Crop Vignette", start_expanded=False)
+        vignette_group = CollapsibleGroupBox(tr('Post-Crop Vignette'), start_expanded=False)
         vignette_layout = QVBoxLayout(vignette_group)
-        self.vignette_amount_slider = Slider("Amount", -100, 100, 0, on_change=self._schedule_update)
-        self.vignette_midpoint_slider = Slider("Midpoint", 0, 100, 50, on_change=self._schedule_update)
-        self.vignette_feather_slider = Slider("Feather", 0, 100, 50, on_change=self._schedule_update)
-        self.vignette_roundness_slider = Slider("Roundness", -100, 100, 0, on_change=self._schedule_update)
+        self.vignette_amount_slider = Slider(tr('Amount'), -100, 100, 0, on_change=self._schedule_update)
+        self.vignette_midpoint_slider = Slider(tr('Midpoint'), 0, 100, 50, on_change=self._schedule_update)
+        self.vignette_feather_slider = Slider(tr('Feather'), 0, 100, 50, on_change=self._schedule_update)
+        self.vignette_roundness_slider = Slider(tr('Roundness'), -100, 100, 0, on_change=self._schedule_update)
         for s in (self.vignette_amount_slider, self.vignette_midpoint_slider,
                   self.vignette_feather_slider, self.vignette_roundness_slider):
             vignette_layout.addWidget(s)
         style_row = QHBoxLayout()
-        style_row.addWidget(QLabel("Style"))
+        style_row.addWidget(QLabel(tr('Style')))
         self.vignette_style_combo = NoWheelComboBox()
         self.vignette_style_combo.addItems(list(VIGNETTE_STYLE_VALUES.keys()))
         self.vignette_style_combo.currentIndexChanged.connect(self._schedule_update)
@@ -4798,11 +4840,11 @@ class DNGForge(QMainWindow):
 
         # Grain (roadmap item 14) — flat -XMP-crs:Grain* tags, same "just sliders" pattern
         # as Presence/Detail above; Adobe DNG Converter renders it, nothing local to do.
-        grain_group = QGroupBox("Grain")
+        grain_group = QGroupBox(tr('Grain'))
         grain_layout = QVBoxLayout(grain_group)
-        self.grain_amount_slider = Slider("Amount", 0, 100, 0, on_change=self._schedule_update)
-        self.grain_size_slider = Slider("Size", 0, 100, 25, on_change=self._schedule_update)
-        self.grain_frequency_slider = Slider("Frequency", 0, 100, 50, on_change=self._schedule_update)
+        self.grain_amount_slider = Slider(tr('Amount'), 0, 100, 0, on_change=self._schedule_update)
+        self.grain_size_slider = Slider(tr('Size'), 0, 100, 25, on_change=self._schedule_update)
+        self.grain_frequency_slider = Slider(tr('Frequency'), 0, 100, 50, on_change=self._schedule_update)
         for s in (self.grain_amount_slider, self.grain_size_slider, self.grain_frequency_slider):
             grain_layout.addWidget(s)
         effects_layout.addWidget(grain_group)
@@ -4810,21 +4852,21 @@ class DNGForge(QMainWindow):
         layout.addWidget(effects_group)
 
         # Radial Filter
-        radial_group = QGroupBox("Radial Filter")
+        radial_group = QGroupBox(tr('Radial Filter'))
         radial_layout = QVBoxLayout(radial_group)
 
         radial_buttons = QHBoxLayout()
-        self.radial_place_btn = QPushButton("Place Radial Filter")
+        self.radial_place_btn = QPushButton(tr('Place Radial Filter'))
         self.radial_place_btn.setCheckable(True)
         self.radial_place_btn.clicked.connect(self._toggle_radial_picker)
-        self.radial_clear_btn = QPushButton("Remove")
+        self.radial_clear_btn = QPushButton(tr('Remove'))
         self.radial_clear_btn.setVisible(False)
         self.radial_clear_btn.clicked.connect(self._clear_radial_filter)
         radial_buttons.addWidget(self.radial_place_btn)
         radial_buttons.addWidget(self.radial_clear_btn)
         radial_layout.addLayout(radial_buttons)
 
-        self.radial_show_check = QCheckBox("Show handles / edit")
+        self.radial_show_check = QCheckBox(tr('Show handles / edit'))
         self.radial_show_check.setChecked(True)
         self.radial_show_check.setVisible(False)
         self.radial_show_check.toggled.connect(self._toggle_radial_visibility)
@@ -4833,15 +4875,15 @@ class DNGForge(QMainWindow):
         self.radial_controls = QWidget()
         rc_layout = QVBoxLayout(self.radial_controls)
         rc_layout.setContentsMargins(0, 0, 0, 0)
-        self.radial_size_x_slider = Slider("Size X", 5, 100, 25, on_change=self._on_radial_slider_changed)
-        self.radial_size_y_slider = Slider("Size Y", 5, 100, 25, on_change=self._on_radial_slider_changed)
-        self.radial_rotation_slider = Slider("Rotation", -180, 180, 0, on_change=self._on_radial_slider_changed)
-        self.radial_feather_slider = Slider("Feather", 0, 100, 50, on_change=self._on_radial_slider_changed)
-        self.radial_invert_check = QCheckBox("Invert")
+        self.radial_size_x_slider = Slider(tr('Size X'), 5, 100, 25, on_change=self._on_radial_slider_changed)
+        self.radial_size_y_slider = Slider(tr('Size Y'), 5, 100, 25, on_change=self._on_radial_slider_changed)
+        self.radial_rotation_slider = Slider(tr('Rotation'), -180, 180, 0, on_change=self._on_radial_slider_changed)
+        self.radial_feather_slider = Slider(tr('Feather'), 0, 100, 50, on_change=self._on_radial_slider_changed)
+        self.radial_invert_check = QCheckBox(tr('Invert'))
         self.radial_invert_check.toggled.connect(self._on_radial_slider_changed)
-        self.radial_exposure_slider = Slider("Exposure", -3, 3, 0, decimals=2, on_change=self._on_radial_slider_changed)
-        self.radial_contrast_slider = Slider("Contrast", -100, 100, 0, on_change=self._on_radial_slider_changed)
-        self.radial_saturation_slider = Slider("Saturation", -100, 100, 0, on_change=self._on_radial_slider_changed)
+        self.radial_exposure_slider = Slider(tr('Exposure'), -3, 3, 0, decimals=2, on_change=self._on_radial_slider_changed)
+        self.radial_contrast_slider = Slider(tr('Contrast'), -100, 100, 0, on_change=self._on_radial_slider_changed)
+        self.radial_saturation_slider = Slider(tr('Saturation'), -100, 100, 0, on_change=self._on_radial_slider_changed)
         for w in (self.radial_size_x_slider, self.radial_size_y_slider, self.radial_rotation_slider,
                   self.radial_feather_slider, self.radial_invert_check, self.radial_exposure_slider,
                   self.radial_contrast_slider, self.radial_saturation_slider):
@@ -4855,21 +4897,21 @@ class DNGForge(QMainWindow):
         # geometry is two draggable points (no Size/Rotation/Feather sliders): see
         # CLAUDE.md "Graduated filter persistence" for why a linear gradient needs only
         # two points, unlike the radial filter's ellipse.
-        gradient_group = QGroupBox("Graduated Filter")
+        gradient_group = QGroupBox(tr('Graduated Filter'))
         gradient_layout = QVBoxLayout(gradient_group)
 
         gradient_buttons = QHBoxLayout()
-        self.gradient_place_btn = QPushButton("Place Graduated Filter")
+        self.gradient_place_btn = QPushButton(tr('Place Graduated Filter'))
         self.gradient_place_btn.setCheckable(True)
         self.gradient_place_btn.clicked.connect(self._toggle_gradient_picker)
-        self.gradient_clear_btn = QPushButton("Remove")
+        self.gradient_clear_btn = QPushButton(tr('Remove'))
         self.gradient_clear_btn.setVisible(False)
         self.gradient_clear_btn.clicked.connect(self._clear_gradient_filter)
         gradient_buttons.addWidget(self.gradient_place_btn)
         gradient_buttons.addWidget(self.gradient_clear_btn)
         gradient_layout.addLayout(gradient_buttons)
 
-        self.gradient_show_check = QCheckBox("Show handles / edit")
+        self.gradient_show_check = QCheckBox(tr('Show handles / edit'))
         self.gradient_show_check.setChecked(True)
         self.gradient_show_check.setVisible(False)
         self.gradient_show_check.toggled.connect(self._toggle_gradient_visibility)
@@ -4878,11 +4920,11 @@ class DNGForge(QMainWindow):
         self.gradient_controls = QWidget()
         gc_layout = QVBoxLayout(self.gradient_controls)
         gc_layout.setContentsMargins(0, 0, 0, 0)
-        self.gradient_invert_check = QCheckBox("Invert")
+        self.gradient_invert_check = QCheckBox(tr('Invert'))
         self.gradient_invert_check.toggled.connect(self._on_gradient_slider_changed)
-        self.gradient_exposure_slider = Slider("Exposure", -3, 3, 0, decimals=2, on_change=self._on_gradient_slider_changed)
-        self.gradient_contrast_slider = Slider("Contrast", -100, 100, 0, on_change=self._on_gradient_slider_changed)
-        self.gradient_saturation_slider = Slider("Saturation", -100, 100, 0, on_change=self._on_gradient_slider_changed)
+        self.gradient_exposure_slider = Slider(tr('Exposure'), -3, 3, 0, decimals=2, on_change=self._on_gradient_slider_changed)
+        self.gradient_contrast_slider = Slider(tr('Contrast'), -100, 100, 0, on_change=self._on_gradient_slider_changed)
+        self.gradient_saturation_slider = Slider(tr('Saturation'), -100, 100, 0, on_change=self._on_gradient_slider_changed)
         for w in (self.gradient_invert_check, self.gradient_exposure_slider,
                   self.gradient_contrast_slider, self.gradient_saturation_slider):
             gc_layout.addWidget(w)
@@ -4894,21 +4936,21 @@ class DNGForge(QMainWindow):
         # Spot Removal (roadmap item 13) — two circles per region (destination + source),
         # both draggable by clicking anywhere in their body, plus a resize grip on the
         # destination circle (shared radius, since the tool copies a same-size patch).
-        spot_group = QGroupBox("Spot Removal")
+        spot_group = QGroupBox(tr('Spot Removal'))
         spot_layout = QVBoxLayout(spot_group)
 
         spot_buttons = QHBoxLayout()
-        self.spot_place_btn = QPushButton("Place Spot")
+        self.spot_place_btn = QPushButton(tr('Place Spot'))
         self.spot_place_btn.setCheckable(True)
         self.spot_place_btn.clicked.connect(self._toggle_spot_picker)
-        self.spot_clear_btn = QPushButton("Remove")
+        self.spot_clear_btn = QPushButton(tr('Remove'))
         self.spot_clear_btn.setVisible(False)
         self.spot_clear_btn.clicked.connect(self._clear_spot)
         spot_buttons.addWidget(self.spot_place_btn)
         spot_buttons.addWidget(self.spot_clear_btn)
         spot_layout.addLayout(spot_buttons)
 
-        self.spot_show_check = QCheckBox("Show handles / edit")
+        self.spot_show_check = QCheckBox(tr('Show handles / edit'))
         self.spot_show_check.setChecked(True)
         self.spot_show_check.setVisible(False)
         self.spot_show_check.toggled.connect(self._toggle_spot_visibility)
@@ -4921,7 +4963,7 @@ class DNGForge(QMainWindow):
         self.spot_method_combo.addItems(["Heal", "Clone"])
         self.spot_method_combo.currentIndexChanged.connect(self._on_spot_slider_changed)
         sc_layout.addWidget(self.spot_method_combo)
-        self.spot_opacity_slider = Slider("Opacity", 0, 200, 100, on_change=self._on_spot_slider_changed)
+        self.spot_opacity_slider = Slider(tr('Opacity'), 0, 200, 100, on_change=self._on_spot_slider_changed)
         # Range extended past Lightroom's usual 0-100 at the user's explicit request ("si
         # potrebbe aumentare l'intensità... magari anche molto più marcato, poi regolo io
         # l'intensità") — both _apply_spot_heal()/_apply_spot_clone() already do a plain
@@ -4946,9 +4988,9 @@ class DNGForge(QMainWindow):
         self.metadata_values = {}
 
         buttons_row = QHBoxLayout()
-        reset_btn = QPushButton("Reset")
+        reset_btn = QPushButton(tr('Reset'))
         reset_btn.clicked.connect(self.reset_controls)
-        save_btn = QPushButton("Save DNG")
+        save_btn = QPushButton(tr('Save DNG'))
         save_btn.clicked.connect(self.save_to_dng)
         buttons_row.addWidget(reset_btn)
         buttons_row.addWidget(save_btn)
@@ -5010,7 +5052,7 @@ class DNGForge(QMainWindow):
         self._wb_picker_armed = checked
         self.image_label.setCursor(Qt.CrossCursor if checked else Qt.ArrowCursor)
         self.statusBar().showMessage(
-            "Click a neutral (gray/white) area of the image…" if checked else "Ready"
+            tr('Click a neutral (gray/white) area of the image…') if checked else tr('Ready')
         )
 
     def _on_image_clicked(self, x_frac, y_frac):
@@ -5032,7 +5074,7 @@ class DNGForge(QMainWindow):
         try:
             neutral = sample_raw_neutral(self.raw_path, x_frac, y_frac)
         except ValueError as e:
-            QMessageBox.warning(self, "White Balance", str(e))
+            QMessageBox.warning(self, tr('White Balance'), str(e))
             return
 
         if self.camera_profile is not None:
@@ -5050,7 +5092,7 @@ class DNGForge(QMainWindow):
         self.temp_slider.set_value(temp)
         self.tint_slider.set_value(tint)
         self._schedule_update()
-        self.statusBar().showMessage(f"White balance set from click: {temp:.0f}K, tint {tint:.0f}")
+        self.statusBar().showMessage(tr('White balance set from click: {0:.0f}K, tint {1:.0f}').format(temp, tint))
 
     def _toggle_radial_picker(self, checked):
         if self.raw is None:
@@ -5058,7 +5100,7 @@ class DNGForge(QMainWindow):
             return
         self._radial_picker_armed = checked
         self.image_label.setCursor(Qt.CrossCursor if checked else Qt.ArrowCursor)
-        self.statusBar().showMessage("Click the image to place a new radial filter…" if checked else "Ready")
+        self.statusBar().showMessage(tr('Click the image to place a new radial filter…') if checked else tr('Ready'))
 
     def _place_radial_filter(self, x_frac, y_frac):
         """Adds a new radial filter region — does NOT replace existing ones (multi-region,
@@ -5110,7 +5152,7 @@ class DNGForge(QMainWindow):
         self.radial_show_check.blockSignals(False)
         self._update_radial_overlay()
         n = len(self.radial_filters)
-        self.statusBar().showMessage(f"Radial filter {index + 1} of {n} selected")
+        self.statusBar().showMessage(tr('Radial filter {0} of {1} selected').format(index + 1, n))
 
     def _clear_radial_filter(self):
         """Removes the *selected* filter only — others, if any, stay in place."""
@@ -5186,7 +5228,7 @@ class DNGForge(QMainWindow):
         self._gradient_picker_armed = checked
         self.image_label.setCursor(Qt.CrossCursor if checked else Qt.ArrowCursor)
         self.statusBar().showMessage(
-            "Click the image to place a new graduated filter…" if checked else "Ready"
+            tr('Click the image to place a new graduated filter…') if checked else tr('Ready')
         )
 
     def _place_gradient_filter(self, x_frac, y_frac):
@@ -5240,7 +5282,7 @@ class DNGForge(QMainWindow):
         self.gradient_show_check.blockSignals(False)
         self._update_gradient_overlay()
         n = len(self.gradient_filters)
-        self.statusBar().showMessage(f"Graduated filter {index + 1} of {n} selected")
+        self.statusBar().showMessage(tr('Graduated filter {0} of {1} selected').format(index + 1, n))
 
     def _clear_gradient_filter(self):
         """Removes the *selected* filter only — others, if any, stay in place."""
@@ -5306,7 +5348,7 @@ class DNGForge(QMainWindow):
         self._spot_picker_armed = checked
         self.image_label.setCursor(Qt.CrossCursor if checked else Qt.ArrowCursor)
         self.statusBar().showMessage(
-            "Click the spot to remove…" if checked else "Ready"
+            tr('Click the spot to remove…') if checked else tr('Ready')
         )
 
     def _place_spot(self, x_frac, y_frac):
@@ -5357,7 +5399,7 @@ class DNGForge(QMainWindow):
         self.spot_show_check.blockSignals(False)
         self._update_spot_overlay()
         n = len(self.spots)
-        self.statusBar().showMessage(f"Spot {index + 1} of {n} selected")
+        self.statusBar().showMessage(tr('Spot {0} of {1} selected').format(index + 1, n))
 
     def _clear_spot(self):
         """Removes the *selected* spot only — others, if any, stay in place."""
@@ -5520,7 +5562,7 @@ class DNGForge(QMainWindow):
         self.image_label.straighten_armed = armed
         if armed:
             self.image_label.setCursor(Qt.CrossCursor)
-            self.statusBar().showMessage("Drag along a line that should be horizontal or vertical", 6000)
+            self.statusBar().showMessage(tr('Drag along a line that should be horizontal or vertical'), 6000)
         else:
             self.image_label.unsetCursor()
 
@@ -5745,7 +5787,7 @@ class DNGForge(QMainWindow):
     # ---- File I/O ----
 
     def open_dng(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Open DNG", "", "DNG files (*.dng)")
+        path, _ = QFileDialog.getOpenFileName(self, tr('Open DNG'), "", tr('DNG files (*.dng)'))
         if path:
             # Qt's own file dialogs always return forward-slash paths, even on Windows — left
             # as-is, later mixing with a backslash-joined path (see open_folder()'s own comment
@@ -5761,19 +5803,23 @@ class DNGForge(QMainWindow):
         """
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dng_converter_gui.pyw")
         if not os.path.isfile(script):
-            QMessageBox.warning(self, "Batch RAW Converter", f"File not found:\n{script}")
+            QMessageBox.warning(self, tr('Batch RAW Converter'), tr('File not found:\n{0}').format(script))
             return
         folder = self._work_folder
+        # The packaged build has no Python interpreter: the executable runs the converter itself,
+        # as a fresh PyInstaller instance that does not depend on this one staying open.
+        command = [sys.executable, BATCH_CONVERTER_FLAG if BUNDLE_DIR else script]
+        env = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1") if BUNDLE_DIR else None
         try:
-            subprocess.Popen([sys.executable, script], cwd=folder)
+            subprocess.Popen(command, cwd=folder, env=env)
         except OSError as e:
-            QMessageBox.critical(self, "Batch RAW Converter", str(e))
+            QMessageBox.critical(self, tr('Batch RAW Converter'), str(e))
             return
-        self.statusBar().showMessage(f"Batch RAW Converter started in {folder}")
+        self.statusBar().showMessage(tr('Batch RAW Converter started in {0}').format(folder))
 
     def open_folder(self):
         """File → Open Folder… (Ctrl+Shift+O)."""
-        folder = QFileDialog.getExistingDirectory(self, "Open Folder")
+        folder = QFileDialog.getExistingDirectory(self, tr('Open Folder'))
         if folder:
             self._show_folder(folder)
 
@@ -5794,7 +5840,7 @@ class DNGForge(QMainWindow):
         try:
             names = os.listdir(folder)
         except OSError as e:
-            QMessageBox.critical(self, "Failed to Open Folder", str(e))
+            QMessageBox.critical(self, tr('Failed to Open Folder'), str(e))
             return
         paths = sorted(
             os.path.join(folder, n) for n in names if os.path.splitext(n)[1].lower() == ".dng"
@@ -5802,7 +5848,7 @@ class DNGForge(QMainWindow):
         self.filmstrip.set_photos(paths)
         self._folder_saved_edit_status = {}  # stale from any previously-open folder
         if not paths:
-            self.statusBar().showMessage(f"No .dng files found in {os.path.basename(folder)}")
+            self.statusBar().showMessage(tr('No .dng files found in {0}').format(os.path.basename(folder)))
             return
 
         self._gallery_generation += 1
@@ -5815,7 +5861,7 @@ class DNGForge(QMainWindow):
         self._thumbnail_thread.orientation_ready.connect(self._on_folder_orientation_ready)
         self._thumbnail_thread.finished_scan.connect(self._on_thumbnail_scan_finished)
         self._thumbnail_thread.start()
-        self.statusBar().showMessage(f"{len(paths)} .dng file(s) found in {os.path.basename(folder)} — loading previews…")
+        self.statusBar().showMessage(tr('{0} .dng file(s) found in {1} — loading previews…').format(len(paths), os.path.basename(folder)))
 
     def _on_thumbnail_ready(self, dng_path, thumb_path, generation):
         if generation != self._gallery_generation:
@@ -5887,7 +5933,7 @@ class DNGForge(QMainWindow):
 
     def _on_thumbnail_scan_finished(self, generation):
         if generation == self._gallery_generation:
-            self.statusBar().showMessage("Previews loaded")
+            self.statusBar().showMessage(tr('Previews loaded'))
         # Each generation's own scratch dir is tracked independently (not a single shared
         # attribute) precisely so that opening a *second* folder while an earlier scan is
         # still running can't lose track of the earlier one's directory — every generation
@@ -5907,9 +5953,8 @@ class DNGForge(QMainWindow):
         # Checked here because every way of opening (dialog, argument, filmstrip) ends up here.
         if os.path.splitext(path)[1].lower() != ".dng":
             QMessageBox.warning(
-                self, "Not a DNG File",
-                f"{os.path.basename(path)} cannot be opened: only DNG files are supported.\n\n"
-                "Camera raw files can be converted to DNG with Batch RAW Converter."
+                self, tr('Not a DNG File'),
+                tr('{0} cannot be opened: only DNG files are supported.\n\nCamera raw files can be converted to DNG with Batch RAW Converter.').format(os.path.basename(path))
             )
             return
 
@@ -5942,7 +5987,7 @@ class DNGForge(QMainWindow):
         if self.raw is not None:
             self.raw.close()
 
-        self.statusBar().showMessage(f"Opening {os.path.basename(path)}…")
+        self.statusBar().showMessage(tr('Opening {0}…').format(os.path.basename(path)))
         QApplication.processEvents()
 
         t0 = time.time()
@@ -5962,7 +6007,7 @@ class DNGForge(QMainWindow):
         combined_tags = read_combined_edit_tags(self.exiftool_path, path)
         self.camera_profile = load_dng_camera_profile(self.exiftool_path, path, tags=combined_tags)
 
-        self.setWindowTitle(f"DNGForge — {os.path.basename(path)}")
+        self.setWindowTitle(tr('DNGForge — {0}').format(os.path.basename(path)))
         orientation = (combined_tags or {}).get("EXIF:Orientation", 1)
         self._file_orientation = orientation if orientation in ORIENTATION_TURNS else 1
         self.reset_controls()
@@ -6008,24 +6053,23 @@ class DNGForge(QMainWindow):
         if self._preview_cache.get(path) is not None and self._work_dng_dir is not None:
             self._work_dng_path = os.path.join(self._work_dng_dir, "work.dng")
         self._render_preview()
-        colorimetry ="real DNG colorimetry" if self.camera_profile else "approximate colorimetry (ColorMatrix not available)"
+        colorimetry =tr('real DNG colorimetry') if self.camera_profile else tr('approximate colorimetry (ColorMatrix not available)')
         restored_bits = []
         if xmp_state:
-            restored_bits.append("editing")
+            restored_bits.append(tr('editing'))
         if self.radial_filters:
-            restored_bits.append(f"{len(self.radial_filters)} radial filter(s)")
+            restored_bits.append(tr('{0} radial filter(s)').format(len(self.radial_filters)))
         if self.gradient_filters:
-            restored_bits.append(f"{len(self.gradient_filters)} graduated filter(s)")
+            restored_bits.append(tr('{0} graduated filter(s)').format(len(self.gradient_filters)))
         if self.spots:
-            restored_bits.append(f"{len(self.spots)} spot(s) removed")
+            restored_bits.append(tr('{0} spot(s) removed').format(len(self.spots)))
         if self.crop:
-            restored_bits.append("crop")
-        edit_state = f" — {' and '.join(restored_bits)} restored" if restored_bits else ""
+            restored_bits.append(tr('crop'))
+        edit_state = tr(' — {0} restored').format(tr(' and ').join(restored_bits)) if restored_bits else ""
         if restored_from_session:
-            edit_state += " — unsaved changes restored"
+            edit_state += tr(' — unsaved changes restored')
         self.statusBar().showMessage(
-            f"{os.path.basename(path)} — {self.raw.sizes.width}x{self.raw.sizes.height} "
-            f"(loaded in {time.time() - t0:.2f}s, {colorimetry}){edit_state}"
+            tr('{0} — {1}x{2} (loaded in {3:.2f}s, {4}){5}').format(os.path.basename(path), self.raw.sizes.width, self.raw.sizes.height, time.time() - t0, colorimetry, edit_state)
         )
 
     def _update_metadata_panel(self, path):
@@ -6056,10 +6100,9 @@ class DNGForge(QMainWindow):
         list every other read in this app already keys off) alongside the wildcard.
         """
         self._show_tag_info_dialog(
-            "XMP-crs Tags (editing)",
+            tr('XMP-crs Tags (editing)'),
             ["-struct", "-XMP-crs:all"] + [f"-XMP-crs:{t}" for t in XMP_CRS_TAGS],
-            "(no -XMP-crs:* tags found in this file — likely a file never edited by "
-            "Lightroom/Camera Raw/DNGForge, see CLAUDE.md 'Virgin-file defaults')",
+            tr("(no -XMP-crs:* tags found in this file — likely a file never edited by Lightroom/Camera Raw/DNGForge, see CLAUDE.md 'Virgin-file defaults')"),
         )
 
     def _show_exif_info(self):
@@ -6073,8 +6116,8 @@ class DNGForge(QMainWindow):
         Avoid-flag omission here), so no explicit-tag-list workaround is needed.
         """
         self._show_tag_info_dialog(
-            "EXIF Tags (camera)", ["-EXIF:all"],
-            "(no EXIF tags found in this file)",
+            tr('EXIF Tags (camera)'), ["-EXIF:all"],
+            tr('(no EXIF tags found in this file)'),
         )
 
     def _show_metadata_info(self):
@@ -6090,8 +6133,8 @@ class DNGForge(QMainWindow):
         """
         if self.raw_path is None:
             return
-        lines = [f"{field}: {self.metadata_values.get(field, '—')}" for field in METADATA_FIELDS]
-        self._show_text_dialog("Metadata", "\n".join(lines))
+        lines = [f"{tr(field)}: {self.metadata_values.get(field, '—')}" for field in METADATA_FIELDS]
+        self._show_text_dialog(tr('Metadata'), "\n".join(lines))
 
     def _show_tag_info_dialog(self, title, exiftool_args, empty_message):
         """Shared by _show_xmp_info()/_show_exif_info(): runs exiftool with `-G -s -n` (this
@@ -6103,7 +6146,7 @@ class DNGForge(QMainWindow):
         if self.raw_path is None:
             return
         if not self.exiftool_path:
-            QMessageBox.critical(self, title, "exiftool not found: unable to read the tags.")
+            QMessageBox.critical(self, title, tr('exiftool not found: unable to read the tags.'))
             return
         try:
             result = subprocess.run(
@@ -6111,7 +6154,7 @@ class DNGForge(QMainWindow):
                 capture_output=True, text=True, timeout=30, creationflags=_NO_WINDOW_FLAGS,
             )
         except Exception as e:
-            QMessageBox.critical(self, title, f"exiftool read failed: {e}")
+            QMessageBox.critical(self, title, tr('exiftool read failed: {0}').format(e))
             return
         text = result.stdout.strip() or empty_message
         if result.stderr.strip():
@@ -6134,9 +6177,9 @@ class DNGForge(QMainWindow):
         layout.addWidget(editor)
 
         button_row = QHBoxLayout()
-        copy_btn = QPushButton("Copy to Clipboard")
+        copy_btn = QPushButton(tr('Copy to Clipboard'))
         copy_btn.clicked.connect(lambda: QApplication.clipboard().setText(text))
-        close_btn = QPushButton("Close")
+        close_btn = QPushButton(tr('Close'))
         close_btn.clicked.connect(dialog.accept)
         button_row.addWidget(copy_btn)
         button_row.addStretch(1)
@@ -6694,7 +6737,7 @@ class DNGForge(QMainWindow):
             pixmap = QPixmap()
             pixmap.loadFromData(cached["jpeg"])
             self._show_preview(pixmap, cached["histogram"])
-            self.statusBar().showMessage("Preview from cache", 3000)
+            self.statusBar().showMessage(tr('Preview from cache'), 3000)
             return
         if self._dngconv_thread is not None:
             # One in flight already — remember to re-render with the *latest* state once
@@ -6746,7 +6789,7 @@ class DNGForge(QMainWindow):
         # comes from a real Adobe render). The status bar note plus the spinner overlay
         # (RethinkRAW-style dotted circle, centered on the image, see _sync_spinner()) are
         # the only feedback that anything is happening.
-        self.statusBar().showMessage("Rendering Adobe DNG Converter preview…")
+        self.statusBar().showMessage(tr('Rendering Adobe DNG Converter preview…'))
         self._sync_spinner()
 
     def _on_dngconv_render_ready(self, jpeg_path, generation):
@@ -6762,7 +6805,7 @@ class DNGForge(QMainWindow):
                                                      self._work_dng_dir, self._dngconv_thread_state,
                                                      jpeg, histogram):
                         shutil.rmtree(d, ignore_errors=True)
-                    self.statusBar().showMessage("Adobe DNG Converter preview updated", 3000)
+                    self.statusBar().showMessage(tr('Adobe DNG Converter preview updated'), 3000)
         finally:
             if os.path.exists(jpeg_path):
                 try:
@@ -6790,7 +6833,7 @@ class DNGForge(QMainWindow):
             # yet on a freshly opened file) is left untouched — a failed background render
             # is not a reason to replace a valid image with nothing, or an internal
             # approximation this app doesn't have.
-            self.statusBar().showMessage("Adobe DNG Converter render failed — preview unchanged", 4000)
+            self.statusBar().showMessage(tr('Adobe DNG Converter render failed — preview unchanged'), 4000)
         self._sync_spinner()
 
     # ---- Default Preview toggle ----
@@ -6804,7 +6847,7 @@ class DNGForge(QMainWindow):
             self._default_preview_active = False
             self._default_preview_pixmap = None
             self._update_image_label()
-            self.statusBar().showMessage("Default preview off", 2000)
+            self.statusBar().showMessage(tr('Default preview off'), 2000)
             return
 
         if self.raw is None or not self._work_dng_path or not os.path.isfile(self._work_dng_path):
@@ -6852,7 +6895,7 @@ class DNGForge(QMainWindow):
         self._default_preview_thread.ready.connect(self._on_default_preview_ready)
         self._default_preview_thread.failed.connect(self._on_default_preview_failed)
         self._default_preview_thread.start()
-        self.statusBar().showMessage("Rendering default preview…")
+        self.statusBar().showMessage(tr('Rendering default preview…'))
         self._sync_spinner()
 
     def _on_default_preview_ready(self, jpeg_path, generation):
@@ -6863,7 +6906,7 @@ class DNGForge(QMainWindow):
                 if not pixmap.isNull():
                     self._default_preview_pixmap = pixmap
                     self._update_image_label()
-                    self.statusBar().showMessage("Default preview ready", 3000)
+                    self.statusBar().showMessage(tr('Default preview ready'), 3000)
         finally:
             if os.path.exists(jpeg_path):
                 try:
@@ -6888,7 +6931,7 @@ class DNGForge(QMainWindow):
             except OSError:
                 pass
         if generation == self._default_preview_generation and self._default_preview_active:
-            self.statusBar().showMessage("Default preview render failed", 4000)
+            self.statusBar().showMessage(tr('Default preview render failed'), 4000)
             self.default_preview_btn.setChecked(False)
             self._default_preview_active = False
         self._sync_spinner()
@@ -7067,7 +7110,7 @@ class DNGForge(QMainWindow):
         self._zoom_detail_thread.ready.connect(self._on_zoom_detail_render_ready)
         self._zoom_detail_thread.failed.connect(self._on_zoom_detail_render_failed)
         self._zoom_detail_thread.start()
-        self.statusBar().showMessage("Rendering zoom detail…")
+        self.statusBar().showMessage(tr('Rendering zoom detail…'))
         self._sync_spinner()
 
     def _on_zoom_detail_render_ready(self, jpeg_path, generation):
@@ -7104,7 +7147,7 @@ class DNGForge(QMainWindow):
                         note = (" — at this level zoom is purely digital (no extra native detail)"
                                 if self._pending_zoom_detail_native_capped else "")
                         self.statusBar().showMessage(
-                            f"Zoom detail: {cropped.width()}×{cropped.height()}px{note}", 5000
+                            tr('Zoom detail: {0}×{1}px{2}').format(cropped.width(), cropped.height(), note), 5000
                         )
         finally:
             if os.path.exists(jpeg_path):
@@ -7126,7 +7169,7 @@ class DNGForge(QMainWindow):
             if region is not None:
                 self._start_zoom_detail_render(region)
         elif generation == self._zoom_detail_generation:
-            self.statusBar().showMessage("Zoom detail render failed", 4000)
+            self.statusBar().showMessage(tr('Zoom detail render failed'), 4000)
         # Otherwise: leave whatever's currently displayed (plain preview, or a still-valid
         # older detail patch) untouched — same "a failed background render is not a reason
         # to replace a valid image" convention the main pipeline already follows.
@@ -7348,17 +7391,17 @@ class DNGForge(QMainWindow):
 
     def undo(self):
         if not self._undo_stack:
-            self.statusBar().showMessage("Nothing to undo")
+            self.statusBar().showMessage(tr('Nothing to undo'))
             return
         self._redo_stack.append(self._current_edit_state)
         prev_state = self._undo_stack.pop()
         self._apply_edit_state(prev_state)
         self._current_edit_state = prev_state
-        self.statusBar().showMessage(f"Undone ({len(self._undo_stack)} step(s) still available)")
+        self.statusBar().showMessage(tr('Undone ({0} step(s) still available)').format(len(self._undo_stack)))
 
     def redo(self):
         if not self._redo_stack:
-            self.statusBar().showMessage("Nothing to redo")
+            self.statusBar().showMessage(tr('Nothing to redo'))
             return
         self._undo_stack.append(self._current_edit_state)
         if len(self._undo_stack) > self.UNDO_STACK_MAX:
@@ -7366,7 +7409,7 @@ class DNGForge(QMainWindow):
         next_state = self._redo_stack.pop()
         self._apply_edit_state(next_state)
         self._current_edit_state = next_state
-        self.statusBar().showMessage(f"Redone ({len(self._redo_stack)} step(s) still available)")
+        self.statusBar().showMessage(tr('Redone ({0} step(s) still available)').format(len(self._redo_stack)))
 
     def copy_settings(self):
         """Edit → Copia impostazioni (Ctrl+Alt+C) — snapshots the *entire* current edit state
@@ -7384,7 +7427,7 @@ class DNGForge(QMainWindow):
             return
         self._settings_clipboard = self._capture_edit_state()
         self.paste_settings_action.setEnabled(True)
-        self.statusBar().showMessage("Settings copied")
+        self.statusBar().showMessage(tr('Settings copied'))
 
     def paste_settings(self):
         """Edit → Incolla impostazioni (Ctrl+Alt+V) — applies the clipboard snapshot to
@@ -7401,7 +7444,7 @@ class DNGForge(QMainWindow):
             return
         # Rotation belongs to the single photo, it is not pasted along.
         self._apply_edit_state({**self._settings_clipboard, "orientation": self.orientation})
-        self.statusBar().showMessage("Settings pasted")
+        self.statusBar().showMessage(tr('Settings pasted'))
 
     def revert_to_saved(self):
         """Discards every in-session change (including the undo/redo history — a fresh
@@ -7411,8 +7454,8 @@ class DNGForge(QMainWindow):
         if self.raw_path is None:
             return
         reply = QMessageBox.question(
-            self, "Revert to Last Save",
-            "Discard all unsaved changes and reload the file from its last save?",
+            self, tr('Revert to Last Save'),
+            tr('Discard all unsaved changes and reload the file from its last save?'),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply == QMessageBox.Yes:
@@ -7442,9 +7485,8 @@ class DNGForge(QMainWindow):
         dirty = self._saved_edit_state is not None and self._capture_edit_state() != self._saved_edit_state
         if dirty:
             reply = QMessageBox.question(
-                self, "Unsaved Changes",
-                f"'{os.path.basename(self.raw_path)}' has unsaved changes.\n\n"
-                "Save before closing?",
+                self, tr('Unsaved Changes'),
+                tr("'{0}' has unsaved changes.\n\nSave before closing?").format(os.path.basename(self.raw_path)),
                 QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
                 QMessageBox.Save,
             )
@@ -7457,7 +7499,7 @@ class DNGForge(QMainWindow):
                     return
 
         self._unload_current_photo()
-        self.statusBar().showMessage("Photo closed")
+        self.statusBar().showMessage(tr('Photo closed'))
 
     def _unload_current_photo(self):
         """The actual 'forget this file, return to startup state' work — factored out of
@@ -7527,7 +7569,7 @@ class DNGForge(QMainWindow):
         self.histogram_widget.clear_data()
         self.image_label.stop_spinner()
         self.image_label.clear()
-        self.image_label.setText("Open a DNG file (File → Open DNG…)")
+        self.image_label.setText(tr('Open a DNG file (File → Open DNG…)'))
         # Sliders/filters/crop back to virgin-file defaults, and every overlay along with them
         # (reset_controls() already sets radial_filters/gradient_filters/spots/crop to their
         # empty/None state and re-selects index -1 on each, which clears the corresponding
@@ -7548,11 +7590,11 @@ class DNGForge(QMainWindow):
         if previous and previous not in paths and self._capture_edit_state() != self._saved_edit_state:
             paths.append(previous)
         if not paths:
-            self.statusBar().showMessage("No modified photos to save", 5000)
+            self.statusBar().showMessage(tr('No modified photos to save'), 5000)
             return
         if QMessageBox.question(
-            self, "Save All Modified",
-            f"Save {len(paths)} modified photo(s)? The changes are written into the DNG files.",
+            self, tr('Save All Modified'),
+            tr('Save {0} modified photo(s)? The changes are written into the DNG files.').format(len(paths)),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
         ) != QMessageBox.Yes:
             return
@@ -7560,14 +7602,14 @@ class DNGForge(QMainWindow):
             paths.remove(previous)
             paths.insert(0, previous)
 
-        progress = QProgressDialog("", "Cancel", 0, len(paths), self)
-        progress.setWindowTitle("Save All Modified")
+        progress = QProgressDialog("", tr('Cancel'), 0, len(paths), self)
+        progress.setWindowTitle(tr('Save All Modified'))
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)
         saved, failed, switched = 0, [], False
         try:
             for i, path in enumerate(paths):
-                progress.setLabelText(f"Saving {os.path.basename(path)} ({i + 1} of {len(paths)})…")
+                progress.setLabelText(tr('Saving {0} ({1} of {2})…').format(os.path.basename(path), i + 1, len(paths)))
                 progress.setValue(i)
                 QApplication.processEvents()
                 if progress.wasCanceled():
@@ -7587,9 +7629,9 @@ class DNGForge(QMainWindow):
                 self.load_dng(previous)
             else:
                 self.load_dng(self.raw_path)  # the last one, now with its preview
-        message = f"Saved {saved} of {len(paths)} photo(s)"
+        message = tr('Saved {0} of {1} photo(s)').format(saved, len(paths))
         if failed:
-            message += " — not saved: " + ", ".join(failed)
+            message += tr(' — not saved: ') + ", ".join(failed)
         self.statusBar().showMessage(message, 10000)
 
     def _save_photo_from_filmstrip(self, path):
@@ -7604,7 +7646,7 @@ class DNGForge(QMainWindow):
         saved = self.save_to_dng()
         if saved and previous is not None and previous != path:  # on failure, stay on it
             self.load_dng(previous)
-            self.statusBar().showMessage(f"Saved to {os.path.basename(path)}", 5000)
+            self.statusBar().showMessage(tr('Saved to {0}').format(os.path.basename(path)), 5000)
 
     def _delete_photo_from_filmstrip(self, path):
         """Right-click → 'Elimina foto…' on a filmstrip thumbnail (FilmstripWidget's own
@@ -7619,16 +7661,16 @@ class DNGForge(QMainWindow):
         tries to move it; Windows refuses to move/delete a file that's still open.
         """
         reply = QMessageBox.question(
-            self, "Delete Photo",
-            f"Move '{os.path.basename(path)}' to the Recycle Bin?",
+            self, tr('Delete Photo'),
+            tr("Move '{0}' to the Recycle Bin?").format(os.path.basename(path)),
             QMessageBox.Yes | QMessageBox.No, QMessageBox.No,
         )
         if reply != QMessageBox.Yes:
             return
         if not HAVE_SEND2TRASH:
             QMessageBox.critical(
-                self, "Delete Failed",
-                "The 'send2trash' library isn't installed (pip install send2trash).",
+                self, tr('Delete Failed'),
+                tr("The 'send2trash' library isn't installed (pip install send2trash)."),
             )
             return
         if path == self.raw_path:
@@ -7636,13 +7678,13 @@ class DNGForge(QMainWindow):
         try:
             send2trash.send2trash(path)
         except Exception as e:
-            QMessageBox.critical(self, "Delete Failed", str(e))
+            QMessageBox.critical(self, tr('Delete Failed'), str(e))
             return
         self._forget_unsaved(path)
         self._preview_cache.drop(path)
         self._folder_saved_edit_status.pop(path, None)
         self.filmstrip.remove_photo(path)
-        self.statusBar().showMessage(f"'{os.path.basename(path)}' moved to the Recycle Bin")
+        self.statusBar().showMessage(tr("'{0}' moved to the Recycle Bin").format(os.path.basename(path)))
 
     # ---- Save (embedded, no sidecar — see CLAUDE.md phase 5) ----
 
@@ -7971,8 +8013,8 @@ class DNGForge(QMainWindow):
         if self.raw is None or self.raw_path is None:
             return False
         if not self.exiftool_path:
-            QMessageBox.critical(self, "Save Failed",
-                                  "exiftool not found: unable to write the changes into the DNG.")
+            QMessageBox.critical(self, tr('Save Failed'),
+                                  tr('exiftool not found: unable to write the changes into the DNG.'))
             return False
         if not self._dngconv_path:
             self._show_dngconv_missing_error()
@@ -7983,7 +8025,7 @@ class DNGForge(QMainWindow):
         # documentation/community references, not assumed) — rather than naming the
         # internal renderer, since that's an implementation detail of *how* this app
         # produces the new preview, not what the operation itself conceptually is.
-        self.statusBar().showMessage("Updating DNG preview and metadata…")
+        self.statusBar().showMessage(tr('Updating DNG preview and metadata…'))
         QApplication.processEvents()
         t0 = time.time()
         path = self.raw_path
@@ -8025,7 +8067,7 @@ class DNGForge(QMainWindow):
                 )
                 if jpeg_path is None:
                     raise RuntimeError(
-                        "Adobe DNG Converter failed to render the local adjustments at full resolution"
+                        tr('Adobe DNG Converter failed to render the local adjustments at full resolution')
                     )
             else:
                 # Shared, kept-alive exiftool process (_persistent_exiftool_execute(), see its
@@ -8046,11 +8088,11 @@ class DNGForge(QMainWindow):
                     capture_output=True, timeout=180, creationflags=_NO_WINDOW_FLAGS,
                 )
                 if result.returncode != 0 or not os.path.isfile(rendered_path):
-                    raise RuntimeError("Adobe DNG Converter failed to render the file at full resolution")
+                    raise RuntimeError(tr('Adobe DNG Converter failed to render the file at full resolution'))
 
                 jpeg_path = os.path.join(render_dir, "rendered_preview.jpg")
                 if not _extract_dngconverter_preview(self.exiftool_path, rendered_path, jpeg_path):
-                    raise RuntimeError("Unable to extract the rendered preview from Adobe DNG Converter")
+                    raise RuntimeError(tr('Unable to extract the rendered preview from Adobe DNG Converter'))
                 _apply_lensfun_correction(jpeg_path, lens_correction)
 
             # Re-encode the full-resolution render at SAVE_PREVIEW_QUALITY and carve out a
@@ -8132,8 +8174,7 @@ class DNGForge(QMainWindow):
             self._preview_cache.restamp(path)
 
             self.statusBar().showMessage(
-                f"Saved to {os.path.basename(path)} ({time.time() - t0:.1f}s) — "
-                "rendered by Adobe DNG Converter, consistent with Lightroom/ACR for the same tags"
+                tr('Saved to {0} ({1:.1f}s) — rendered by Adobe DNG Converter, consistent with Lightroom/ACR for the same tags').format(os.path.basename(path), time.time() - t0)
             )
             # Marks "this is now what's on disk" for the unsaved-changes check in closeEvent()
             # (see that method) — captured *after* the write succeeds, not before, so a failed
@@ -8154,8 +8195,8 @@ class DNGForge(QMainWindow):
             self._refresh_filmstrip_status(path)
             return True
         except Exception as e:
-            QMessageBox.critical(self, "Save Failed", str(e))
-            self.statusBar().showMessage("Save failed")
+            QMessageBox.critical(self, tr('Save Failed'), str(e))
+            self.statusBar().showMessage(tr('Save failed'))
             return False
         finally:
             if render_dir is not None:
@@ -8182,8 +8223,8 @@ class DNGForge(QMainWindow):
         if self.raw is None or self.raw_path is None:
             return
         if not self.exiftool_path:
-            QMessageBox.critical(self, "Export Failed",
-                                  "exiftool not found: unable to render the preview.")
+            QMessageBox.critical(self, tr('Export Failed'),
+                                  tr('exiftool not found: unable to render the preview.'))
             return
         if not self._dngconv_path:
             self._show_dngconv_missing_error()
@@ -8191,14 +8232,14 @@ class DNGForge(QMainWindow):
         default_name = os.path.splitext(os.path.basename(self.raw_path))[0] + ".jpg"
         default_path = os.path.join(os.path.dirname(self.raw_path), default_name)
         out_path, _ = QFileDialog.getSaveFileName(
-            self, "Export Preview as JPEG", default_path, "JPEG files (*.jpg *.jpeg)"
+            self, tr('Export Preview as JPEG'), default_path, tr('JPEG files (*.jpg *.jpeg)')
         )
         if not out_path:
             return
         out_path = os.path.normpath(out_path)  # same Qt forward-slash normalization as
         # open_dng()/open_folder() — see either's own comment for why
 
-        self.statusBar().showMessage("Rendering full resolution with Adobe DNG Converter for export…")
+        self.statusBar().showMessage(tr('Rendering full resolution with Adobe DNG Converter for export…'))
         QApplication.processEvents()
         t0 = time.time()
         render_dir = None
@@ -8228,7 +8269,7 @@ class DNGForge(QMainWindow):
                 )
                 if composited_path is None:
                     raise RuntimeError(
-                        "Adobe DNG Converter failed to render the local adjustments at full resolution"
+                        tr('Adobe DNG Converter failed to render the local adjustments at full resolution')
                     )
                 shutil.move(composited_path, out_path)
             else:
@@ -8246,10 +8287,10 @@ class DNGForge(QMainWindow):
                     capture_output=True, timeout=180, creationflags=_NO_WINDOW_FLAGS,
                 )
                 if result.returncode != 0 or not os.path.isfile(rendered_path):
-                    raise RuntimeError("Adobe DNG Converter failed to render the file at full resolution")
+                    raise RuntimeError(tr('Adobe DNG Converter failed to render the file at full resolution'))
 
                 if not _extract_dngconverter_preview(self.exiftool_path, rendered_path, out_path):
-                    raise RuntimeError("Unable to extract the rendered preview from Adobe DNG Converter")
+                    raise RuntimeError(tr('Unable to extract the rendered preview from Adobe DNG Converter'))
                 _apply_lensfun_correction(out_path, lens_correction)
 
             # CONFIRMED BUG, fixed: the exported JPEG used to carry *no* metadata at all —
@@ -8298,15 +8339,14 @@ class DNGForge(QMainWindow):
                     "-overwrite_original", out_path,
                 )
             except Exception:
-                timestamp_note = " (metadata/timestamp not set: exiftool error)"
+                timestamp_note = tr(' (metadata/timestamp not set: exiftool error)')
 
             self.statusBar().showMessage(
-                f"Preview exported to {os.path.basename(out_path)} "
-                f"({time.time() - t0:.1f}s){timestamp_note}"
+                tr('Preview exported to {0} ({1:.1f}s){2}').format(os.path.basename(out_path), time.time() - t0, timestamp_note)
             )
         except Exception as e:
-            QMessageBox.critical(self, "Export Failed", str(e))
-            self.statusBar().showMessage("Export failed")
+            QMessageBox.critical(self, tr('Export Failed'), str(e))
+            self.statusBar().showMessage(tr('Export failed'))
         finally:
             if render_dir is not None:
                 shutil.rmtree(render_dir, ignore_errors=True)
@@ -8381,7 +8421,7 @@ class DNGForge(QMainWindow):
         return result
 
     def _zoom_label(self, level):
-        return "Fit" if level is None else f"{level * 100:.0f}%"
+        return tr('Fit') if level is None else f"{level * 100:.0f}%"
 
     def _on_zoom_combo_changed(self):
         self._set_zoom_level(self.ZOOM_PRESETS[self.zoom_combo.currentIndex()])
@@ -8499,7 +8539,7 @@ class DNGForge(QMainWindow):
         try:
             self._session_store.update_edits({path: None})
         except OSError as e:
-            self.statusBar().showMessage(f"Session cache not updated: {e}", 6000)
+            self.statusBar().showMessage(tr('Session cache not updated: {0}').format(e), 6000)
 
     def _collect_current_edit(self):
         """Puts the open photo's unsaved state (or its absence) in the session cache."""
@@ -8517,7 +8557,7 @@ class DNGForge(QMainWindow):
                 {p: self._session_edit_cache.get(p) for p in self._touched_paths})
             self._session_store.save_previews(self._preview_cache.entries())
         except OSError as e:
-            QMessageBox.critical(self, "Session Cache Not Saved", str(e))
+            QMessageBox.critical(self, tr('Session Cache Not Saved'), str(e))
             return False
         return True
 
@@ -8530,18 +8570,18 @@ class DNGForge(QMainWindow):
         unsaved = len(self._session_edit_cache)
         if not unsaved and not len(self._preview_cache):
             return QMessageBox.question(
-                self, "Exit DNGForge", "Exit DNGForge?",
+                self, tr('Exit DNGForge'), tr('Exit DNGForge?'),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
             ) == QMessageBox.Yes
 
-        box = QMessageBox(QMessageBox.Question, "Exit DNGForge",
-                          "Keep the cache for the next session?", parent=self)
-        details = f"Cached previews: {len(self._preview_cache)}."
+        box = QMessageBox(QMessageBox.Question, tr('Exit DNGForge'),
+                          tr('Keep the cache for the next session?'), parent=self)
+        details = tr('Cached previews: {0}.').format(len(self._preview_cache))
         if unsaved:
-            details += f"\nPhotos with changes not saved into the DNG: {unsaved}."
+            details += tr('\nPhotos with changes not saved into the DNG: {0}.').format(unsaved)
         box.setInformativeText(details)
-        keep = box.addButton("Keep", QMessageBox.AcceptRole)
-        clear = box.addButton("Clear", QMessageBox.DestructiveRole)
+        keep = box.addButton(tr('Keep'), QMessageBox.AcceptRole)
+        clear = box.addButton(tr('Clear'), QMessageBox.DestructiveRole)
         box.addButton(QMessageBox.Cancel)
         box.setDefaultButton(keep)
         box.exec()
@@ -8550,8 +8590,8 @@ class DNGForge(QMainWindow):
         if box.clickedButton() is not clear:
             return False
         if unsaved and QMessageBox.warning(
-                self, "Clear Cache",
-                f"The unsaved changes of {unsaved} photo(s) will be lost.\n\nClear anyway?",
+                self, tr('Clear Cache'),
+                tr('The unsaved changes of {0} photo(s) will be lost.\n\nClear anyway?').format(unsaved),
                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
             return False
         self._session_store.clear()
@@ -8592,7 +8632,16 @@ class DNGForge(QMainWindow):
 
 
 def main():
+    if BUNDLE_DIR and sys.argv[1:2] == [BATCH_CONVERTER_FLAG]:
+        import runpy
+        runpy.run_path(os.path.join(BUNDLE_DIR, "dng_converter_gui.pyw"), run_name="__main__")
+        return
     app = QApplication(sys.argv)
+    if language() != "en":
+        # Qt's own buttons (Yes, No, Cancel...) and file dialogs.
+        translator = QTranslator(app)
+        if translator.load("qtbase_" + language(), QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+            app.installTranslator(translator)
     window = DNGForge()
     window.show()
     sys.exit(app.exec())
