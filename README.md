@@ -22,7 +22,17 @@ One exception: the three local-adjustment tools — radial filter, graduated fil
 removal — aren't rendered by Adobe DNG Converter (unsupported by its CLI), so for those three
 tools only, the app composites pixels locally (OpenCV/Pillow) on top of Adobe's own render.
 
+## Download (Windows)
+
+The [releases page](https://github.com/milanone/DNGForge/releases) has a zip with a ready-made
+application: unpack it and start `DNGForge.exe`. Python and exiftool are included;
+[Adobe DNG Converter](https://helpx.adobe.com/camera-raw/using/adobe-dng-converter.html) (free) has
+to be installed separately. The executable is not signed, so Windows SmartScreen may warn at the
+first start (**More info → Run anyway**). Components and licenses: `THIRD_PARTY_NOTICES.md`.
+
 ## Requirements
+
+To run from source:
 
 - Python 3.10+ and the dependencies in `requirements.txt` (`pip install -r requirements.txt`)
 - [Adobe DNG Converter](https://helpx.adobe.com/camera-raw/using/adobe-dng-converter.html)

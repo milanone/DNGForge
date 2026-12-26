@@ -96,6 +96,11 @@ exiftool package inside; Adobe DNG Converter stays a separate install. In the bu
 executable with `--batch-converter`, which runs the bundled `dng_converter_gui.pyw` (its imports
 that DNGForge itself does not use are listed as hidden imports in `build_exe.py`).
 
+`finish()` removes libraries that are collected but unused (`UNUSED`; Qt Virtual Keyboard is GPL only
+and must never ship) and copies `LICENSE`, `THIRD_PARTY_NOTICES.md` and the license texts next to the
+executable. A new dependency goes into `LICENSED` and into the notices table. Before zipping a build
+that was run, delete `_internal/dng_converter_gui.cfg.json` (it holds local folder paths).
+
 ## Save and the IFD0 thumbnail of lossless DNGs
 
 In a lossless DNG straight from Adobe DNG Converter, IFD0 is an uncompressed 256 px RGB thumbnail;
